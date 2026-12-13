@@ -860,6 +860,12 @@ impl App {
         }
         match k {
             0x46 if ctrl => self.finding = self.can_find(), // Ctrl+F
+            // F5 reads the list again, for what was installed meanwhile.
+            0x74 if self.is_live() && !self.busy() && !self.loading => match self.page {
+                Page::Programs => { self.loading = true; self.notice = None; self.ask(Ask::List); }
+                Page::Startup => self.ask(Ask::Startup),
+                _ => {}
+            },
             0x31..=0x36 if ctrl => self.act(Act::Page(PAGES[(k - 0x31) as usize].0)),
             0x53 if ctrl && self.page == Page::Programs => self.act(Act::SaveList), // Ctrl+S
             0x1B if self.sure.is_some() => self.sure = None,
@@ -2380,6 +2386,19 @@ mod tests {
         assert!(!a.busy() && a.find.is_empty() && a.notice.is_some() && a.progs[0].ticked);
         a.act(Act::Uninstall);
         assert!(a.busy());
+    }
+    #[test]
+    fn f5_reads_the_list_again_once() {
+        let (mut a, asked, tell) = window();
+        a.page = Page::Programs;
+        a.loading = false;
+        a.key(0x74, false);
+        assert!(matches!(asked.try_recv(), Ok(Ask::List)) && a.loading);
+        a.key(0x74, false);
+        assert!(asked.try_recv().is_err());
+        tell.send(News::Listed(vec![])).unwrap();
+        a.news();
+        assert!(!a.loading);
     }
     #[test]
     fn the_search_box_is_only_where_it_finds_something() {

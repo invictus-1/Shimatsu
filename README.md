@@ -48,7 +48,7 @@ Shimatsu always runs the program's own uninstaller first and then looks at what 
 
 ![The list of programs, with details about the chosen one](docs/programs.png)
 
-**Save the list** writes all your programs into a file, as a table for Excel or as plain text. That's handy before you set up a PC again.
+**Save the list** writes all your programs into a file, as a table for Excel or as plain text. That's handy before you set up a PC again. F5 reads the list again after you installed something.
 
 ### Shows what stayed behind, and why
 
