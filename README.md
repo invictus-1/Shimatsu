@@ -1,0 +1,143 @@
+<img src="docs/icon.png" width="96" alt="The Shimatsu icon: the character 末 on a moon, with a red cut across it">
+
+# 始末 Shimatsu
+
+**Shimatsu removes programs and cleans up what they leave behind. It says what each thing is, and what it cleaned up can come back.**
+
+![What a removed program left behind, sorted by kind, with an explanation beside it](docs/leftovers.png)
+
+**[Download Shimatsu](https://github.com/invictus-1/Shimatsu/releases/latest)** · for Windows 11 · free and open source · one file of about 3.5 MB
+
+**Want the whole suite?** [Get Seikatsu](https://github.com/invictus-1/Seikatsu/releases/latest): one installer for every app in it.
+
+## What it is for
+
+You uninstall a program, and its settings, caches and startup entries stay behind. Other uninstallers sweep them up, but often don't tell you what you're about to delete.
+
+Shimatsu does three things differently:
+
+- **It says what each thing is,** and how it knows. Only what surely belonged to the program is ticked.
+- **It deletes nothing straight away.** Files and registry entries go into a box for 30 days, and one click puts them back.
+- **It leaves your own things alone.** Nothing in Documents is ever ticked for you, even when it's clearly a program's settings.
+
+*Shimatsu* (始末) means *beginning* and *end*. It's the word for dealing with something properly and tidying up afterwards.
+
+## Installing
+
+1. Download `Shimatsu-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Shimatsu/releases/latest) and open it.
+2. Choose whether you want a desktop shortcut and the entries in File Explorer's right-click menu.
+3. Windows asks for an administrator once. That's it.
+
+| | |
+|---|---|
+| ![Setup: a moon over rooftops, and two choices](docs/setup.png) | ![Setup is finished](docs/setup-ready.png) |
+
+Shimatsu isn't signed with a paid certificate, so Windows may warn you the first time. Choose **More info**, then **Run anyway**. [What an antivirus may say](#if-your-antivirus-says-something).
+
+To update, run a newer setup. To remove Shimatsu, use Windows' Installed apps. The box stays unless you tick **Also empty the box**.
+
+**Without installing:** `Shimatsu-Portable-<version>.exe` is the same program. It keeps its settings beside itself. The installed one is safer: in Program Files no other program can swap it for a fake.
+
+## What it does
+
+### Lists every program, and removes it
+
+Normal programs and Store apps are in one list, with size, maker, date and when you last used them. Pick one, or tick several and they go one after the other.
+
+Shimatsu always runs the program's own uninstaller first and then looks at what stayed. If that uninstaller is missing or broken, it can remove the program itself. Steam games are handed to Steam.
+
+![The list of programs, with details about the chosen one](docs/programs.png)
+
+**Save the list** writes all your programs into a file, as a table for Excel or as plain text. That's handy before you set up a PC again.
+
+### Shows what stayed behind, and why
+
+Leftovers are sorted by kind: the program itself, settings, caches, logs, things that run in the background, Windows' own notes, your own things, and things it isn't sure about. Each has a sentence about what it is and how Shimatsu knows.
+
+A matching name alone is never enough to tick something. **Look for old leftovers** also finds things from programs you removed long ago, and there nothing is ticked by itself.
+
+### Brings it back
+
+History lists everything you cleaned up. **Undo** puts it back where it was, with the same permissions. Click a line to see what's in the box. You can delete one line for good, or empty the whole box. Shimatsu asks before it does either.
+
+![History, with one line open and the question before deleting it for good](docs/history.png)
+
+**What undo can't do:** bring back what the program's own uninstaller deleted. Install the program again, and undo gives it its settings back.
+
+### Watches an installation
+
+Right-click a setup and choose **Install with Shimatsu**, or drop it on the window. On Windows 11 the entry is under *Show more options*. Afterwards you see everything the setup did, and you can take it all back. Shimatsu remembers the list, so removing the program later is more exact.
+
+![What a setup did, with two things that start by themselves](docs/watch.png)
+
+It only watches when you start it that way. Nothing of Shimatsu runs in the background.
+
+### Says what starts by itself
+
+The Startup page has a switch for everything that starts when you sign in. Off removes nothing, and Windows' Task Manager shows the same.
+
+![The Startup page](docs/startup.png)
+
+### Comes in ten themes
+
+| | |
+|---|---|
+| **Shinobi**<br>![Shinobi theme](docs/themes/shinobi.png) | **Susuharai**<br>![Susuharai theme](docs/themes/susuharai.png) |
+| **Joya**<br>![Joya theme](docs/themes/joya.png) | **Hinoki**<br>![Hinoki theme](docs/themes/hinoki.png) |
+| **Sumi**<br>![Sumi theme](docs/themes/sumi.png) | **High contrast**<br>![High contrast theme](docs/themes/contrast.png) |
+| **Aizome**<br>![Aizome theme](docs/themes/aizome.png) | **Sekitei**<br>![Sekitei theme](docs/themes/sekitei.png) |
+| **Sentō**<br>![Sentō theme](docs/themes/sento.png) | **Gomi no hi**<br>![Gomi no hi theme](docs/themes/gomi.png) |
+
+All screenshots show made-up programs.
+
+## What it never touches
+
+- Windows itself, drivers, and the parts other programs need, such as Visual C++ and .NET.
+- A folder another installed program lives in.
+- Whole places like a drive, your user folder, Documents or Downloads, and other people's accounts.
+- Antivirus programs. They can only be removed with their own uninstaller.
+
+These rules are checked again right before every change, in the one small part that can change anything.
+
+If the power goes in the middle, the next start finishes the job or takes it back. We cut it at hundreds of different moments in tests, and nothing was lost. Still, no program is perfect: keep a backup of what matters to you.
+
+## Administrator rights
+
+The window runs without them. The first time you remove something that needs them, Windows asks, and that counts until you close Shimatsu. Deleting something for good from the administrator's part of the box is asked again each time.
+
+## If your antivirus says something
+
+An uninstaller does things that malware does too: it deletes files, and changes the registry and what starts with Windows. Shimatsu is also new and has no paid certificate, so a scanner may guess wrong.
+
+- Only get Shimatsu from [this page's releases](https://github.com/invictus-1/Shimatsu/releases). Each release lists a SHA-256 code, and `Get-FileHash` with that file in PowerShell should show the same one.
+- Never turn your antivirus off for it. If you're unsure, don't run it.
+
+## Your privacy
+
+Shimatsu never goes online by itself. It has no account, no ads and no statistics. The only link is the button to this page.
+
+Settings, Problems lists what went wrong in Shimatsu. It never contains the names of programs, files or folders, and it's only sent if you copy it yourself.
+
+## Building it
+
+You need Windows and [Rust](https://www.rust-lang.org/tools/install).
+
+```
+cd app
+cargo build --release
+```
+
+| Folder | What's in it |
+|---|---|
+| `core` | The only part that changes anything: the rules, the box, undo |
+| `list` | Finds programs and leftovers, watches setups. Only reads |
+| `remove` | Runs uninstallers, and the helper with administrator rights |
+| `app` | The window, the setup and the themes |
+
+The programs in the `src/bin` folders are tests. They only run inside Windows Sandbox, and refuse anywhere else.
+
+## Licence
+
+[GPL 3](LICENSE) with [additional terms](ADDITIONAL-TERMS.md): you may use, study, change and share it, but not pass it off as your own. Parts by others are listed in [docs/third-party.txt](docs/third-party.txt).
+
+Found a security hole? Please read [SECURITY.md](SECURITY.md).

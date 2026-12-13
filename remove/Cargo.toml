@@ -1,0 +1,24 @@
+[package]
+name = "shimatsu-remove"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Removing a program: its own uninstaller first, watched until it's really done, then what it left behind."
+
+[dependencies]
+shimatsu-core = { path = "../core" }
+shimatsu-list = { path = "../list" }
+
+[dependencies.windows-sys]
+version = "0.61.2"
+features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_RestartManager", "Win32_System_Services", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"]
+
+[dependencies.windows]
+version = "0.62.2"
+features = ["Foundation", "Management_Deployment", "Win32_System_Com"]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+debug = 1

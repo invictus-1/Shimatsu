@@ -1,0 +1,24 @@
+[package]
+name = "shimatsu-list"
+version = "1.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "What is installed on this PC. Only reads, never changes anything."
+
+[dependencies]
+shimatsu-core = { path = "../core" }
+
+[dependencies.windows-sys]
+version = "0.61.2"
+features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Diagnostics_Etw", "Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_Shell"]
+
+# Store apps and shortcuts speak a language windows-sys doesn't have.
+[dependencies.windows]
+version = "0.62.2"
+features = ["ApplicationModel", "ApplicationModel_Core", "Foundation_Collections", "Management_Deployment", "Storage", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Ole", "Win32_System_TaskScheduler", "Win32_System_Variant", "Win32_UI_Shell"]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+debug = 1

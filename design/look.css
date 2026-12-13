@@ -1,0 +1,52 @@
+*{box-sizing:border-box;min-width:0}html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI Variable Text","Segoe UI",sans-serif;overflow:hidden;cursor:default}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.win{height:100%;display:grid;grid-template:60px minmax(0,1fr)/84px minmax(0,1fr);grid-template-areas:"top top" "rail main"}
+.top{grid-area:top;display:flex;align-items:center;position:relative}
+.mark{width:84px;text-align:center;font:600 25px/1 "Yu Mincho",serif;color:var(--accent-ink)}
+.top::before{content:"";position:absolute;inset:0 0 auto;height:8px;background:var(--beam,none)}
+.find{width:300px;height:34px;border:1px solid var(--line-strong);border-radius:6px;background:var(--sunken);display:flex;align-items:center;gap:10px;padding:0 11px;color:var(--muted)}
+.art{position:absolute;right:140px;top:0;height:60px;width:640px;overflow:hidden;-webkit-mask:linear-gradient(90deg,transparent,#000 38%,#000 94%,transparent)}
+.ctl{position:absolute;right:0;top:6px;display:flex}.ctl span{width:46px;height:38px;display:grid;place-items:center}.ctl svg{width:15px;height:15px;stroke-width:1.5}
+.rail{grid-area:rail;display:flex;flex-direction:column;gap:4px;padding:6px}
+.rail div{height:60px;border-radius:7px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:12px;color:var(--muted)}
+.rail div.on{background:var(--soft);color:var(--ink);font-weight:600}.rail div.on svg{color:var(--accent-ink)}.rail .last{margin-top:auto}
+.main{grid-area:main;background:var(--surface);border:1px solid var(--line);border-width:1px 0 0 1px;border-top-left-radius:9px;display:grid;grid-template-columns:minmax(0,1fr) 356px;overflow:hidden}
+.main.one{grid-template-columns:minmax(0,1fr)}
+.list{display:flex;flex-direction:column}
+h1{font-size:21px;font-weight:600;margin:0;line-height:1.2}h2{font-size:18px;font-weight:600;margin:0;line-height:1.25}
+.head{padding:17px 22px 12px;display:flex;align-items:center;gap:14px}.head p{margin:2px 0 0;color:var(--muted)}
+.seg{display:flex;gap:4px;margin-left:auto}.seg span{padding:5px 11px;border-radius:6px;color:var(--muted);white-space:nowrap}.seg .on{background:var(--soft);color:var(--ink);font-weight:600}
+.row{display:grid;align-items:center;column-gap:12px;padding:0 22px;height:43px;position:relative;flex:none}
+.row>*{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.th{height:32px;color:var(--muted);font-size:13px;border-bottom:1px solid var(--line)}
+.row.sel{background:var(--soft)}.row.hot{background:var(--raised)}
+.num{text-align:right;font-family:"Cascadia Mono",monospace;font-size:13px;padding-top:2px}.mut{color:var(--muted)}
+.nm{display:flex;align-items:center;gap:8px}.nm svg{width:15px;height:15px;color:var(--muted)}.nm b{font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.tick{width:18px;height:18px;border:1.5px solid var(--line-strong);border-radius:4px;display:grid;place-items:center;background:var(--sunken)}
+.tick.y,.tick.h{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}.tick svg{width:14px;height:14px;stroke-width:2.6}
+.ic{width:26px;height:26px;border-radius:6px;display:grid;place-items:center;font-weight:700;font-size:13px;color:#fff;flex:none}
+.ic.big{width:48px;height:48px;border-radius:10px;font-size:23px}
+.tag{font-size:12.5px;color:var(--muted);border:1px solid var(--line-strong);border-radius:4px;padding:0 6px;flex:none}.tag.w{color:var(--warn);border-color:var(--warn)}
+.foot{margin-top:auto;border-top:1px solid var(--line);background:var(--raised);min-height:62px;padding:0 22px;display:flex;align-items:center;gap:12px;flex:none}
+.foot p{margin:0}.go{margin-left:auto;display:flex;gap:10px;flex:none}
+.b{height:36px;padding:0 17px;border-radius:6px;border:1px solid var(--line-strong);font-weight:500;display:inline-flex;align-items:center;gap:8px;white-space:nowrap;background:var(--surface)}
+.b.m{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:600}.b.sm{height:30px;padding:0 12px}.b.sm svg{width:15px;height:15px}
+.pane{border-left:1px solid var(--line);background:var(--bg);padding:20px;display:flex;flex-direction:column;gap:14px;overflow:hidden}
+.pane p{margin:0}.who{display:flex;gap:13px;align-items:center}
+.bar{display:flex;height:13px;border-radius:4px;overflow:hidden;gap:2px;flex:none}
+.k{display:grid;grid-template-columns:11px 1fr auto;gap:5px 9px;align-items:center}.k i{width:11px;height:11px;border-radius:3px}
+.dot{width:12px;height:12px;border-radius:3px;flex:none}.kd{display:flex;gap:9px;align-items:center}
+dl{display:grid;grid-template-columns:96px 1fr;gap:6px 10px;margin:0}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+.mono{font-family:"Cascadia Mono",monospace;font-size:12.5px}
+.say{font-size:15.5px;line-height:1.5}.note{display:flex;gap:10px;align-items:flex-start}.note svg{margin-top:1px;color:var(--ok)}.note.w svg{color:var(--warn)}
+.sep{height:1px;background:var(--line);flex:none}.btns{display:flex;gap:9px;margin-top:auto}.btns .b{padding:0 14px}
+.p .row{grid-template-columns:18px 26px minmax(0,1fr) 104px 78px 92px 100px}
+.g .row{grid-template-columns:18px 12px 190px minmax(0,1fr) 72px 16px;height:47px;border-bottom:1px solid var(--line)}
+.g .row.in{grid-template-columns:18px 184px minmax(0,1fr) 72px 16px;padding-left:52px;height:36px;border:0}
+.g b{font-weight:600}.chev{display:grid;color:var(--muted)}.chev svg{width:15px;height:15px}
+.h .row{grid-template-columns:26px 200px minmax(0,1fr) 92px 112px 92px;height:60px;border-bottom:1px solid var(--line)}
+.w .row{grid-template-columns:12px 190px minmax(0,1fr) 72px;height:50px;border-bottom:1px solid var(--line)}
+.g .row.first,.h .row.first,.w .row.first{border-top:1px solid var(--line)}
+.row svg.stroke{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.cut{position:relative;height:43px;flex:none}.half{position:absolute;inset:0}.cut>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}

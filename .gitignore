@@ -1,0 +1,16 @@
+**/target/
+**/target-*/
+/dist/
+/proof/
+/bitdefender-test/
+/design/pictures/
+/design/*.mp4
+/core/reports/
+/list/reports/
+/app/shots/
+/*-RESULTS.md
+/TESTING-LESSONS.md
+**/*RESULTS.md
+*.log
+*.tmp
+Shimatsu settings.txt
