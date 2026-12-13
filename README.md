@@ -1,4 +1,4 @@
-<img src="docs/icon.png" width="96" alt="The Shimatsu icon: the character 末 on a moon, with a red cut across it">
+<img src="docs/social.jpg" width="100%" alt="Shimatsu 始末: remove programs, and what they leave behind. What it cleans up can come back. Beside it, Shimatsu's window lists what a removed program left.">
 
 # 始末 Shimatsu
 
