@@ -365,7 +365,7 @@ impl Mind<'_> {
 const HOME: &str = "in its own folder";
 fn parent_key(p: &str) -> &str { p.split('|').next().unwrap_or("") }
 /// Where people keep their own things. Nothing there is ever certain by its name.
-fn personal(p: &str) -> bool {
+pub(super) fn personal(p: &str) -> bool {
     let s: Vec<&str> = p.splitn(5, '\\').collect();
     s.len() >= 4 && s[1] == "users" && ["documents", "desktop", "saved games", "downloads", "pictures", "music", "videos"].contains(&s[3])
 }

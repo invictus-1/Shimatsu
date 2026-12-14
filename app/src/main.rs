@@ -15,6 +15,7 @@ mod save;
 mod scene;
 mod setup;
 mod theme;
+mod tray;
 mod ui;
 
 use gfx::R;
@@ -322,6 +323,11 @@ fn main() {
         let pid = args.get(2).and_then(|p| p.parse().ok()).unwrap_or(0);
         std::process::exit(shimatsu_remove::helper::serve_for(pid, args.get(3).map_or("", |s| s), args.get(4).map_or("", |s| s)));
     }
+    // Automatic watching, if it's turned on: the icon in the tray, and its helper.
+    if args.get(1).is_some_and(|a| a == tray::ALWAYS) { return tray::stay(); }
+    if args.get(1).is_some_and(|a| a == tray::LOOK) { std::process::exit(tray::look(args.get(2).map_or("", |s| s))); }
+    #[cfg(feature = "try")]
+    if args.get(1).is_some_and(|a| a == "--always-try") && std::env::var("USERNAME").is_ok_and(|u| u == "WDAGUtilityAccount") { println!("{} {}", match args.get(2).map_or("", |s| s) { "on" => tray::turn_on(), "off" => tray::turn_off(), _ => true }, tray::is_on()); return; }
     // Shimatsu's own setup and uninstaller.
     if let Some(c) = setup::from_args(&args) { std::process::exit(c as i32); }
     let exe = std::env::current_exe().unwrap_or_default();
@@ -346,6 +352,7 @@ fn main() {
     let (what, path) = if let Some(p) = after("--watch") { (WATCH, p) } else if let Some(p) = after("--remove-link") { (LINK, p) } else if args.iter().any(|a| a == "--settings") { (SETTINGS, String::new()) } else { (FRONT, String::new()) };
     if !demo && unsafe { pass_on(what, &path) } { return; }
     let ended = !demo && keep_log();
+    if !demo { tray::tell_trouble(); }
     unsafe {
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
         let (rect, max) = load(&mut app);

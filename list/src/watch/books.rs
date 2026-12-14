@@ -2,9 +2,9 @@
 
 //! The registry as it was at the last look: fingerprints of the names, nothing of what they say. Windows tells when a
 //! key last changed, so only those are read again. Kept on disk with Windows' list of programs and of tasks.
-use super::{always::{calm, folder, SECOND}, photo::{self, What}};
+use super::{always::{calm, folder, SECOND}, photo::{self, What}, put};
 use shimatsu_core::{names::*, reg::{Key, Rights}};
-use std::{collections::HashSet, io::{Read, Write}, sync::{Condvar, Mutex}};
+use std::{collections::HashSet, sync::{Condvar, Mutex}};
 
 const READ: Rights = Rights { admin: false };
 const PRIME: u64 = 0x100000001b3;
@@ -38,10 +38,12 @@ const HEAD: &[u8; 8] = b"SHIMALW2";
 impl Books {
     pub fn size(&self) -> usize { self.keys.len() + self.values.len() }
     pub fn load() -> Option<Books> {
-        let mut b = vec![];
-        std::fs::File::open(folder().join("before.bin")).ok()?.read_to_end(&mut b).ok()?;
-        Books::from(&b)
+        Books::from(&std::fs::read(folder().join("before.bin")).ok()?)
     }
+    /// Only Windows' list of programs, as it was. `None` if there are no books, or damaged ones.
+    pub fn marks() -> Option<Vec<(String, String)>> { Books::load().map(|b| b.programs) }
+    /// As it was, with these programs and tasks: when another setup began while looking, its first traces must stay new.
+    pub fn with(self, programs: Vec<(String, String)>, tasks: Vec<String>) -> Books { Books { programs, tasks, ..self } }
     fn from(b: &[u8]) -> Option<Books> {
         let u = |i: usize| b.get(i..i.checked_add(8)?).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
         let end = b.len().checked_sub(8)?;
@@ -69,18 +71,7 @@ impl Books {
         b.extend(sum.to_le_bytes());
         b
     }
-    /// Written beside the old one and swapped in, so a power cut leaves one of the two.
-    pub fn save(&self) -> std::io::Result<u64> {
-        std::fs::create_dir_all(folder())?;
-        let b = self.bytes();
-        let (new, old) = (folder().join("before.new"), folder().join("before.bin"));
-        let mut f = std::fs::File::create(&new)?;
-        f.write_all(&b)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(new, old)?;
-        Ok(b.len() as u64)
-    }
+    pub fn save(&self) -> std::io::Result<u64> { let b = self.bytes(); put(&folder().join("before.bin"), &b)?; Ok(b.len() as u64) }
 }
 
 struct Job { path: Name, print: u64, when: u64, kids: bool }

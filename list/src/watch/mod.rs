@@ -7,6 +7,7 @@
 pub mod always;
 pub mod books;
 pub mod journal;
+pub mod keep;
 pub mod photo;
 pub mod rules;
 pub mod trace;
@@ -65,6 +66,22 @@ pub struct Record {
     pub entries: Vec<Entry>,
     /// Where it was read from or written to.
     pub file: PathBuf,
+    /// The program's name, if the list was written by itself. Otherwise the setup's file says it.
+    pub name: String,
+    pub auto: Auto,
+    /// What an update brought, or a setup that went on: the file name of the list it belongs to.
+    pub adds: String,
+    /// Such additions are in it.
+    pub joined: bool,
+}
+/// Did automatic watching write it?
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Auto {
+    #[default]
+    No,
+    Seen,
+    /// The program came while nobody watched. Only its own folder and the registry could still say something.
+    Later,
 }
 
 /// Programs that write for others: what they write while the setup runs is probably the setup's.
@@ -237,7 +254,7 @@ impl Watching {
     pub fn record(&self, fresh: &Changes, seen: Option<&Seen>) -> Record {
         let (entries, busy) = judge(fresh, seen);
         let keys = program_keys(&entries, seen.is_some_and(|s| !s.by.is_empty()));
-        Record { setup: self.setup.clone(), start: self.start, end: now(), traced: seen.is_some(), lost: seen.map_or(0, |s| s.lost), keys, busy, programs: seen.map(|s| s.programs.clone()).unwrap_or_default(), entries, file: PathBuf::new() }
+        Record { setup: self.setup.clone(), start: self.start, end: now(), traced: seen.is_some(), lost: seen.map_or(0, |s| s.lost), keys, busy, programs: seen.map(|s| s.programs.clone()).unwrap_or_default(), entries, ..Record::default() }
     }
 }
 
@@ -246,6 +263,18 @@ impl Watching {
 /// Shimatsu's own folder for these lists.
 pub fn folder() -> PathBuf { PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join(r"Shimatsu\Watched") }
 
+/// Writes a file whole or not at all: beside the old one first, then in its place. A power cut leaves one of the two.
+fn put(to: &Path, b: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(d) = to.parent() { std::fs::create_dir_all(d)?; }
+    let mut new = to.as_os_str().to_owned();
+    new.push(".new");
+    let mut f = std::fs::File::create(&new)?;
+    f.write_all(b)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(new, to)
+}
 fn esc(s: &str) -> String { s.replace('%', "%25").replace('\t', "%09").replace('\n', "%0A").replace('\r', "%0D") }
 fn unesc(s: &str) -> String { s.replace("%09", "\t").replace("%0A", "\n").replace("%0D", "\r").replace("%25", "%") }
 const HEAD: &str = "Shimatsu watched an installation\t1";
@@ -253,6 +282,9 @@ const HEAD: &str = "Shimatsu watched an installation\t1";
 impl Record {
     pub fn text(&self) -> String {
         let mut o = vec![HEAD.to_string(), format!("setup\t{}", esc(&self.setup)), format!("start\t{}", self.start), format!("end\t{}", self.end), format!("traced\t{}", self.traced as u8), format!("lost\t{}", self.lost)];
+        if self.auto != Auto::No { o.push(format!("auto\t{}", self.auto as u8)); }
+        if !self.name.is_empty() { o.push(format!("name\t{}", esc(&self.name))); }
+        if !self.adds.is_empty() { o.push(format!("adds\t{}", esc(&self.adds))); }
         for k in &self.keys { o.push(format!("program\t{}", esc(k))); }
         for (b, n) in &self.busy { o.push(format!("busy\t{}\t{n}", esc(b))); }
         for p in &self.programs { o.push(format!("ran\t{}", esc(p))); }
@@ -271,6 +303,9 @@ impl Record {
                 ["end", n] => r.end = n.parse().ok()?,
                 ["traced", n] => r.traced = *n == "1",
                 ["lost", n] => r.lost = n.parse().ok()?,
+                ["auto", n] => r.auto = match *n { "1" => Auto::Seen, "2" => Auto::Later, _ => Auto::No },
+                ["name", n] => r.name = unesc(n),
+                ["adds", f] => r.adds = unesc(f),
                 ["program", k] => r.keys.push(unesc(k)),
                 ["busy", b, n] => r.busy.push((unesc(b), n.parse().ok()?)),
                 ["ran", p] => r.programs.push(unesc(p)),
@@ -280,33 +315,68 @@ impl Record {
         }
         Some(r)
     }
-    /// Into Shimatsu's own folder, as a new file. Never over another.
+    /// Into Shimatsu's own folder, as a new file. Never over another. Written whole under another name first, so a power
+    /// cut can't leave half a list.
     pub fn save(&mut self) -> std::io::Result<()> {
+        use std::io::Write;
         let dir = folder();
         std::fs::create_dir_all(&dir)?;
-        for n in 0.. {
-            let p = dir.join(format!("{}-{n}.txt", self.start));
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&p) {
-                Ok(mut f) => { use std::io::Write; f.write_all(self.text().as_bytes())?; self.file = p; return Ok(()); }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => continue,
-                Err(e) => return Err(e),
+        let part = dir.join(format!("{}-{}.part", self.start, std::process::id()));
+        let mut f = std::fs::File::create(&part)?;
+        let written = f.write_all(self.text().as_bytes()).and_then(|_| f.sync_all());
+        drop(f);
+        let wide = |p: &Path| { use std::os::windows::ffi::OsStrExt; p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>() };
+        let placed = written.and_then(|_| {
+            for n in 0.. {
+                let p = dir.join(format!("{}-{n}.txt", self.start));
+                // Unlike Rust's own renaming, this one refuses if there is a file by that name.
+                if unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(wide(&part).as_ptr(), wide(&p).as_ptr(), windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH) } != 0 { return Ok(p); }
+                let e = std::io::Error::last_os_error();
+                if e.kind() != std::io::ErrorKind::AlreadyExists || n >= 100 { return Err(e); }
+            }
+            unreachable!()
+        });
+        match placed { Ok(p) => { self.file = p; Ok(()) } Err(e) => { let _ = std::fs::remove_file(&part); Err(e) } }
+    }
+    /// Takes in what came later. Where both know a thing, what it looked like last counts, and the better proof.
+    fn join(&mut self, more: Record) {
+        let key = |e: &Entry| (e.what, e.path.to_lowercase());
+        let mut at: HashMap<(What, String), usize> = self.entries.iter().enumerate().map(|(i, e)| (key(e), i)).collect();
+        for e in more.entries {
+            match at.get(&key(&e)).copied() {
+                Some(i) => { let old = &mut self.entries[i]; old.mark = e.mark; if e.sure < old.sure && e.new { (old.sure, old.new, old.why) = (e.sure, true, e.why); } }
+                None => { at.insert(key(&e), self.entries.len()); self.entries.push(e); }
             }
         }
-        Ok(())
+        for k in more.keys { if !self.keys.iter().any(|o| o.eq_ignore_ascii_case(&k)) { self.keys.push(k); } }
+        (self.end, self.lost, self.joined) = (self.end.max(more.end), self.lost.max(more.lost), true);
+        if self.name.is_empty() { self.name = more.name; }
     }
-    /// The program's name as its setup's file says it, for a setup that made no entry.
-    pub fn setup_name(&self) -> String { Path::new(&self.setup).file_stem().map_or("The setup".into(), |s| s.to_string_lossy().into_owned()) }
+    /// The program's name, or as its setup's file says it, for a setup that made no entry.
+    pub fn setup_name(&self) -> String { if !self.name.is_empty() { return self.name.clone(); } Path::new(&self.setup).file_stem().map_or("The setup".into(), |s| s.to_string_lossy().into_owned()) }
     pub fn certain(&self) -> usize { self.entries.iter().filter(|e| e.new && e.sure == Sure::Certain).count() }
 }
 
-/// Every list kept, newest first.
+/// Every list kept, newest first, each with what came later.
 pub fn all() -> Vec<Record> {
-    let mut v: Vec<Record> = std::fs::read_dir(folder()).into_iter().flatten().flatten()
+    together(std::fs::read_dir(folder()).into_iter().flatten().flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
         .filter_map(|e| { let t = std::fs::read_to_string(e.path()).ok()?; let mut r = Record::parse(&t)?; r.file = e.path(); Some(r) })
-        .collect();
-    v.sort_by(|a, b| b.start.cmp(&a.start));
-    v
+        .collect())
+}
+/// One list, with what came later. `None` if it can't be read.
+pub fn one(file: &Path) -> Option<Record> {
+    let r = Record::parse(&std::fs::read_to_string(file).ok()?)?;
+    Some(all().into_iter().find(|a| a.file == file).unwrap_or(Record { file: file.into(), ..r }))
+}
+fn together(mut v: Vec<Record>) -> Vec<Record> {
+    let name = |r: &Record| r.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_lowercase());
+    v.sort_by(|a, b| a.end.cmp(&b.end).then_with(|| a.file.cmp(&b.file)));
+    let (more, mut out): (Vec<Record>, Vec<Record>) = v.into_iter().partition(|r| !r.adds.is_empty());
+    // One whose list is gone stands for itself.
+    for m in more { match out.iter_mut().find(|r| name(r) == m.adds.to_lowercase()) { Some(r) => r.join(m), None => out.push(m) } }
+    out.sort_by(|a, b| b.start.cmp(&a.start));
+    out
 }
 /// The newest list for a program, by its entries in Windows' list.
 pub fn of(keys: &[Name], all: &[Record]) -> Option<Record> {

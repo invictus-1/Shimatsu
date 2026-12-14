@@ -3,7 +3,7 @@
 //! Automatic watching. Windows wakes it when its list of programs changes. Then its journal says which files are new,
 //! the registry is compared with the last look, and the rules say what came with the program.
 //! Only reads, apart from its own lists in Shimatsu's folder. Needs no administrator.
-use super::{books::{Books, New}, journal::Log, now, photo::{self, What}, program_keys, rules::{self, Came, Says, Thing}, Entry, Record, Sure};
+use super::{books::{Books, New}, journal::Log, now, photo::{self, What}, rules::{self, Came, Says, Thing}, Auto, Entry, Record, Sure};
 use crate::{classic, find::who::{self, Who}, Program};
 use shimatsu_core::{names::*, World};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, ptr::{null, null_mut}};
@@ -30,8 +30,12 @@ pub fn marks(list: &[Program]) -> Vec<(String, String)> {
     v
 }
 
+/// A setup's name without its ending: Inno Setup unpacks "x.exe" as "x.tmp" and goes on there.
+fn stem(name: &str) -> String { name.rsplit_once('.').map_or(name, |n| n.0).to_lowercase() }
+
 #[derive(Clone, Debug)]
-pub struct Process { pub id: usize, pub parent: usize, pub name: String, pub since: u64, pub file: String }
+pub struct Process { pub id: usize, pub parent: usize, pub name: String, pub since: u64, pub file: String, /// How much it wrote so far, in bytes.
+    pub wrote: u64 }
 /// Everything that runs, also what runs as administrator.
 pub fn processes() -> Vec<Process> {
     #[link(name = "ntdll")]
@@ -51,7 +55,7 @@ pub fn processes() -> Vec<Process> {
             let q = |o: usize| (at.add(o) as *const usize).read_unaligned();
             let n = (at.add(56) as *const u16).read_unaligned() as usize / 2;
             let name = if q(64) == 0 { String::new() } else { String::from_utf16_lossy(std::slice::from_raw_parts(q(64) as *const u16, n)) };
-            out.push(Process { id: q(80), parent: q(88), name, since: q(32) as u64, file: String::new() });
+            out.push(Process { id: q(80), parent: q(88), name, since: q(32) as u64, file: String::new(), wrote: q(240) as u64 });
             let step = (at as *const u32).read_unaligned();
             if step == 0 { break; }
             at = at.add(step as usize);
@@ -76,32 +80,101 @@ pub fn setups(after: u64) -> Vec<Process> {
     let by: HashMap<usize, &Process> = all.iter().map(|p| (p.id, p)).collect();
     const NOT: [&str; 15] = ["trustedinstaller.exe", "tiworker.exe", "installagent.exe", "explorer.exe", "services.exe", "svchost.exe", "powershell.exe", "pwsh.exe", "cmd.exe", "wininit.exe", "system", "sihost.exe", "conhost.exe", "consent.exe", "seikatsu.exe"];
     let mut out: Vec<Process> = vec![];
+    let like = |p: &Process, file: &str| {
+        let (name, low) = (p.name.to_lowercase(), file.to_lowercase());
+        !NOT.contains(&name.as_str()) && (name == "msiexec.exe" || ["setup", "install", ".tmp"].iter().any(|w| name.contains(w)) || low.contains(r"\appdata\local\temp\") || low.contains(r"\downloads\"))
+    };
     for p in all.iter().filter(|p| p.since > after && p.id > 4) {
-        let name = p.name.to_lowercase();
-        if NOT.contains(&name.as_str()) { continue; }
         let file = file_of(p.id);
-        let low = file.to_lowercase();
-        let like = name == "msiexec.exe" || ["setup", "install", ".tmp"].iter().any(|w| name.contains(w)) || low.contains(r"\appdata\local\temp\") || low.contains(r"\downloads\");
-        if !like { continue; }
-        // Up to the one the person started. A number can be given out again, so a parent has to be older.
+        if !like(p, &file) { continue; }
+        // Up to the one the person started, but not to the browser they started it from. A number can be given out
+        // again, so a parent has to be older.
         let mut top = Process { file, ..p.clone() };
-        while let Some(q) = by.get(&top.parent).filter(|q| q.since <= top.since && q.since > after && !NOT.contains(&q.name.to_lowercase().as_str())) { top = Process { file: file_of(q.id), ..(*q).clone() }; }
-        if !out.iter().any(|o| o.id == top.id) { out.push(top); }
+        let wrote = p.wrote;
+        while let Some(q) = by.get(&top.parent).filter(|q| q.since <= top.since && q.since > after) {
+            let file = file_of(q.id);
+            if !like(q, &file) && stem(&q.name) != stem(&top.name) { break; }
+            top = Process { file, ..(*q).clone() };
+        }
+        // What its helpers write counts as its own.
+        match out.iter_mut().find(|o| o.id == top.id) { Some(o) => o.wrote += wrote, None => out.push(Process { wrote, ..top }) }
     }
+    for p in out.iter_mut().filter(|p| p.name.eq_ignore_ascii_case("msiexec.exe")) { if let Some(f) = package(&line_of(p.id)) { p.file = f; } }
     out
 }
+/// The line a program was started with. Empty if Windows doesn't say.
+fn line_of(id: usize) -> String {
+    use windows_sys::Win32::System::Threading::*;
+    #[link(name = "ntdll")]
+    unsafe extern "system" { fn NtQueryInformationProcess(p: HANDLE, class: i32, out: *mut std::ffi::c_void, len: u32, used: *mut u32) -> i32; }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id as u32);
+        if h.is_null() { return String::new(); }
+        // A length, then where the text is, then the text itself.
+        let (mut b, mut n) = (vec![0u64; 8300], 0);
+        let s = NtQueryInformationProcess(h, 60, b.as_mut_ptr() as _, (b.len() * 8) as u32, &mut n);
+        CloseHandle(h);
+        let len = (b[0] & 0xffff) as usize / 2;
+        if s != 0 || 16 + len * 2 > n as usize { return String::new(); }
+        String::from_utf16_lossy(std::slice::from_raw_parts((b.as_ptr() as *const u16).add(8), len))
+    }
+}
+/// The package that Windows' installer was started with.
+fn package(line: &str) -> Option<String> {
+    let is = |s: &&str| s.to_lowercase().ends_with(".msi");
+    line.split('"').skip(1).step_by(2).map(str::trim).find(is).or_else(|| line.split_whitespace().find(is)).map(str::to_string)
+}
+/// Is Windows' installer at work right now? It holds this while it installs, whoever started it.
+pub fn installer_works() -> bool {
+    use windows_sys::Win32::System::Threading::*;
+    unsafe {
+        let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, windows_sys::w!("Global\\_MSIExecute"));
+        if h.is_null() { return GetLastError() == ERROR_ACCESS_DENIED; }
+        CloseHandle(h);
+        true
+    }
+}
 
-/// The lists for the programs that are new or have a new version. `setups`: those that were seen running.
+/// What the waiting part tells the one that looks.
+#[derive(Clone, Debug, Default)]
+pub struct Told {
+    /// The setups that were seen running.
+    pub setups: Vec<Process>,
+    /// Programs that were noted already while their setup was still open: now it has gone on or closed.
+    pub again: Vec<String>,
+    /// Since when somebody was watching. What came before that came unseen.
+    pub awake: u64,
+}
+fn seconds(windows: u64) -> u64 { (windows / SECOND).saturating_sub(11_644_473_600) }
+/// Shimatsu itself isn't noted: only its own uninstaller knows how to take it away.
+fn ours(p: &Program) -> bool { p.keys.iter().any(|k| show(k).to_lowercase().ends_with(r"\currentversion\uninstall\shimatsu")) }
+/// When its entry in Windows' list was last written.
+fn entry_time(p: &Program) -> Option<u64> { p.keys.iter().filter_map(|k| shimatsu_core::reg::Key::open(None, k, shimatsu_core::reg::Rights { admin: false }, false).ok()?.written().ok()).min() }
+
+/// The lists for the programs that are new or have a new version. `known`: the lists there are already.
 /// Also says how many new files couldn't be found by their number: gone again, or only administrators may ask.
-pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], setups: &[Process]) -> (Vec<(Record, String)>, usize) {
+pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &Told, known: &[Record]) -> (Vec<Record>, usize) {
+    let setups = &told.setups[..];
     let old: HashMap<&str, &str> = before.programs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let came: Vec<&Program> = list.iter().filter(|p| p.keys.iter().any(|k| old.get(show(k).as_str()) != Some(&p.version.as_str()))).collect();
+    let again = |p: &Program| p.keys.iter().any(|k| told.again.iter().any(|a| a.eq_ignore_ascii_case(&show(k))));
+    let came: Vec<&Program> = list.iter().filter(|p| !ours(p) && (again(p) || p.keys.iter().any(|k| old.get(show(k).as_str()) != Some(&p.version.as_str())))).collect();
     if came.is_empty() { return (vec![], 0); }
+    // The list an addition goes to, if the program was there before or was noted already. `None` inside: "Install with
+    // Shimatsu" saw this very installation, and knows it better.
+    let there = |p: &Program| p.keys.iter().any(|k| old.contains_key(show(k).as_str()));
+    let base: Vec<Option<Option<&Record>>> = came.iter().map(|p| {
+        let r = known.iter().find(|r| r.keys.iter().any(|k| p.keys.iter().any(|q| show(q).eq_ignore_ascii_case(k))))?;
+        let now = r.end >= seconds(before.time);
+        if now && r.auto == Auto::No { return Some(None); }
+        (now || there(p) || again(p)).then_some(Some(r))
+    }).collect();
     // Without a setup that was seen: from a minute before its entry was made, as the registry tells it, or before its
     // folder was. Many setups make the entry last, and are gone right after.
     let entry = || new.iter().filter(|n| n.what == What::Key && came.iter().any(|p| p.keys.iter().any(|k| show(k).eq_ignore_ascii_case(&n.path)))).map(|n| n.when).min();
     let home = || came.iter().filter_map(|p| p.home.as_ref()).filter_map(|h| { use std::os::windows::fs::MetadataExt; std::fs::metadata(show(h)).ok().map(|m| m.creation_time()) }).filter(|t| *t >= before.time).min();
-    let from = setups.iter().map(|s| s.since).min().or_else(|| entry().into_iter().chain(home()).min().map(|t| t.saturating_sub(60 * SECOND))).unwrap_or(before.time);
+    // An update has no new entry: it was written again at its end.
+    let update = || came.iter().filter(|p| there(p)).filter_map(|p| entry_time(p)).min().map(|t| t.saturating_sub(240 * SECOND));
+    let from = setups.iter().map(|s| s.since).min().or_else(|| entry().into_iter().chain(home()).chain(update()).min().map(|t| t.saturating_sub(60 * SECOND))).unwrap_or(before.time);
     let (made, lost) = log.made(from);
     let mine = folder().parent().map(|p| p.to_string_lossy().to_lowercase() + "\\").unwrap_or_default();
     let mut paths: HashSet<(bool, String)> = HashSet::new();
@@ -119,7 +192,8 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], setups:
     // On a drive without a journal the folder itself says when it was made.
     let fresh = |h: &str| !roots.iter().any(|r| r == h || r.starts_with(&format!("{h}\\")))
         && (dirs.contains(h) || !log.whole(h.chars().next().unwrap_or('?').to_ascii_uppercase(), from) && std::fs::metadata(h).is_ok_and(|m| { use std::os::windows::fs::MetadataExt; m.is_dir() && m.creation_time() >= from }));
-    let programs: Vec<Came> = came.iter().map(|p| {
+    let mut walk: Vec<String> = vec![];
+    let programs: Vec<Came> = came.iter().zip(&base).map(|(p, base)| {
         let keys: Vec<String> = p.keys.iter().map(|k| show(k).to_lowercase()).collect();
         let who = Who::light(p);
         let mut homes: Vec<String> = p.home.iter().map(|h| show(h).trim_end_matches('\\').to_lowercase()).collect();
@@ -130,12 +204,23 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], setups:
             }
         }
         homes.retain(|h| !h.is_empty() && fresh(h) && !h.contains(r"\start menu\") && !crate::watch::windows_books(h));
+        walk.extend(homes.iter().cloned());
+        // Its list says which folder was made for it. What an update puts there is its own too.
+        if let Some(Some(r)) = base {
+            for e in r.entries.iter().filter(|e| e.what == What::Dir && e.new && e.sure == Sure::Certain) {
+                let l = e.path.to_lowercase();
+                let its = p.home.as_ref().is_some_and(|h| show(h).trim_end_matches('\\').eq_ignore_ascii_case(&l)) || who.named(l.rsplit('\\').next().unwrap_or(""));
+                if its && !rules::personal(&l) && !roots.contains(&l) && !crate::watch::windows_books(&l) && Path::new(&e.path).is_dir() { homes.push(l); }
+            }
+        }
         homes.sort();
         homes.dedup();
         Came::new(who, keys, homes)
     }).collect();
     // The journal may have forgotten some of what's in its folder. The folder is new, so all in it is.
-    for h in programs.iter().flat_map(|p| &p.homes) {
+    walk.sort();
+    walk.dedup();
+    for h in &walk {
         let top = things.iter().find(|t| t.what == What::Dir && t.path.eq_ignore_ascii_case(h)).map(|t| t.path.clone())
             .or_else(|| std::fs::canonicalize(h).ok().map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())).unwrap_or(h.clone());
         put(true, top.clone(), &mut things);
@@ -155,14 +240,26 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], setups:
     }
     let says = rules::share(&things, &programs, &roots);
     let whole = log.whole('C', from);
-    let out = came.iter().enumerate().map(|(n, p)| {
-        let entries: Vec<Entry> = things.iter().zip(&says).filter_map(|(t, s)| {
+    let out = came.iter().zip(&base).enumerate().filter_map(|(n, (p, base))| {
+        let base = match base { Some(None) => return None, Some(Some(r)) => Some(*r), None => None };
+        let mut entries: Vec<Entry> = things.iter().zip(&says).filter_map(|(t, s)| {
             let (sure, why) = match s { Says::Certain(m, why) if *m == n => (Sure::Certain, why.clone()), Says::Unsure(why) => (Sure::Probably, why.clone()), _ => return None };
             let mark = if t.what == What::File { photo::mark_of(Path::new(&t.path))? } else { t.mark };
             Some(Entry { what: t.what, path: t.path.clone(), new: true, sure, why, mark })
         }).collect();
-        let keys = program_keys(&entries, true).into_iter().filter(|k| p.keys.iter().any(|q| show(q).eq_ignore_ascii_case(k))).collect();
-        (Record { setup: setup_of(p, setups, came.len()), start: (from / SECOND).saturating_sub(11_644_473_600), end: now(), traced: false, lost: !whole as u32, keys, busy: vec![], programs: vec![], entries, file: PathBuf::new() }, p.name.clone())
+        if let Some(r) = base {
+            let has: HashMap<(What, String), &Entry> = r.entries.iter().map(|e| ((e.what, e.path.to_lowercase()), e)).collect();
+            entries.retain(|e| has.get(&(e.what, e.path.to_lowercase())).is_none_or(|o| !o.new || o.sure > e.sure || e.what == What::File && o.sure == e.sure && o.mark != e.mark));
+        }
+        // A setup that went on can run for hours beside everything else: only what is certain counts from that.
+        if again(p) { entries.retain(|e| e.sure == Sure::Certain); }
+        let keys: Vec<String> = p.keys.iter().map(|k| show(k)).collect();
+        // Without anything of its own there is nothing to remember. Its entry in Windows' list alone is nothing new.
+        let entry = |e: &Entry| { let l = e.path.to_lowercase(); keys.iter().any(|k| l.starts_with(&k.to_lowercase())) };
+        if (base.is_some() || there(p)) && !entries.iter().any(|e| e.sure == Sure::Certain && !entry(e)) { return None; }
+        let unseen = base.is_none() && !there(p) && setups.is_empty() && entry_time(p).is_some_and(|t| t < told.awake);
+        let adds = base.and_then(|r| r.file.file_name()).map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        Some(Record { setup: setup_of(p, setups, came.len()), start: seconds(from), end: now(), lost: !whole as u32, keys, entries, name: p.name.clone(), auto: if unseen { Auto::Later } else { Auto::Seen }, adds, ..Record::default() })
     }).collect();
     (out, lost)
 }
@@ -185,7 +282,12 @@ fn setup_of(p: &Program, setups: &[Process], programs: usize) -> String {
 
 /// Sleeps until Windows' list of programs changes, or the time is up. Windows does the waking, nothing is asked over and over.
 /// Every place has its own bell: with one for all, Windows stopped ringing after the first time (found in step 1).
-pub struct Bell(Vec<Place>);
+pub struct Bell { places: Vec<Place>, /// Rung by Shimatsu itself, to say something to the one who waits.
+    call: HANDLE }
+/// Can be rung from another thread.
+#[derive(Clone, Copy)]
+pub struct Call(isize);
+impl Call { pub fn ring(self) { unsafe { windows_sys::Win32::System::Threading::SetEvent(self.0 as HANDLE); } } }
 struct Place { root: windows_sys::Win32::System::Registry::HKEY, path: &'static str, key: windows_sys::Win32::System::Registry::HKEY, there: bool, event: HANDLE }
 impl Place {
     /// On a fresh Windows an account has no list yet. Then the key above says when one appears.
@@ -208,25 +310,28 @@ impl Place {
 impl Bell {
     pub fn new() -> Bell {
         use windows_sys::Win32::System::{Registry::*, Threading::CreateEventW};
-        let mut b = Bell(classic::ROOTS.iter().map(|(r, _)| Place { root: if r.starts_with("HKLM") { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }, path: &r[5..], key: null_mut(), there: false, event: unsafe { CreateEventW(null(), 0, 0, null()) } }).collect());
-        for i in 0..b.0.len() { b.again(i); }
+        let call = unsafe { CreateEventW(null(), 0, 0, null()) };
+        let mut b = Bell { call, places: classic::ROOTS.iter().map(|(r, _)| Place { root: if r.starts_with("HKLM") { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER }, path: &r[5..], key: null_mut(), there: false, event: unsafe { CreateEventW(null(), 0, 0, null()) } }).collect() };
+        for i in 0..b.places.len() { b.again(i); }
         b
     }
     fn again(&mut self, i: usize) {
         use windows_sys::Win32::System::Registry::*;
-        let p = &mut self.0[i];
+        let p = &mut self.places[i];
         p.open();
         // The whole list was taken away: back to waiting for a new one.
         if !p.set() && p.there { unsafe { RegCloseKey(p.key); } (p.key, p.there) = (null_mut(), false); p.open(); p.set(); }
     }
+    pub fn call(&self) -> Call { Call(self.call as isize) }
+    /// True if Windows' list changed. A call only ends the waiting.
     pub fn wait(&mut self, ms: u32) -> bool {
-        let e: Vec<HANDLE> = self.0.iter().map(|p| p.event).collect();
+        let e: Vec<HANDLE> = self.places.iter().map(|p| p.event).chain([self.call]).collect();
         let r = unsafe { windows_sys::Win32::System::Threading::WaitForMultipleObjects(e.len() as u32, e.as_ptr(), 0, ms) };
         let i = r.wrapping_sub(WAIT_OBJECT_0) as usize;
-        if i >= e.len() { return false; }
-        let was = self.0[i].there;
+        if i >= self.places.len() { return false; }
+        let was = self.places[i].there;
         self.again(i);
         // The key above changes for many reasons. It only counts if the list appeared.
-        was || self.0[i].there
+        was || self.places[i].there
     }
 }

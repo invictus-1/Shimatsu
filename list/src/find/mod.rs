@@ -151,7 +151,13 @@ impl<'a> Out<'a> {
         let day = day_of(rec.start);
         if self.several { return Some((Sure::Probably, format!("It came with its setup on {day}, which also brought another program that's still installed."), 0)); }
         if e.sure == Sure::Probably { return Some((Sure::Probably, format!("It came while its setup ran on {day}, but other programs were busy then too."), 0)); }
-        let made = format!("Shimatsu watched its setup make it on {day}");
+        // Automatic watching knows when it came and what it belongs to, not who made it.
+        let made = match rec.auto {
+            watch::Auto::No => format!("Shimatsu watched its setup make it on {day}"),
+            watch::Auto::Seen if rec.joined => format!("Shimatsu noticed it come with its setup on {day} or with a later update"),
+            watch::Auto::Seen => format!("Shimatsu noticed it come with its setup on {day}"),
+            watch::Auto::Later => format!("Shimatsu noticed afterwards that it came with its setup, around {day}"),
+        };
         if let Thing::Key(k) = thing {
             // A maker's key is made by its first program, and the next one writes its own things into it.
             let came = self.came(k, 0);

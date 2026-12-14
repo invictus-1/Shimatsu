@@ -14,6 +14,8 @@ const READ: u32 = 0x903AB;
 const CREATE: u32 = 0x100;
 const DELETE: u32 = 0x200;
 const RENAMED: u32 = 0x2000;
+/// How many new things are kept for one drive.
+const MOST: usize = 250_000;
 
 #[repr(C)] #[derive(Default, Clone, Copy, Debug)]
 struct About { id: u64, first: i64, next: i64, lowest: i64, max_usn: i64, size: u64, step: u64 }
@@ -55,6 +57,8 @@ impl Log {
             .filter_map(|c| { let a = about(&open(c)?)?; Some(Drive { letter: c, id: a.id, at: a.next, whole: now, live: HashMap::new() }) }).collect();
         Log { drives, changes: 0 }
     }
+    /// Drives that were plugged in since.
+    pub fn more(&mut self, now: u64) { for d in Log::begin(now).drives { if !self.drives.iter().any(|o| o.letter == d.letter) { self.drives.push(d); } } }
     pub fn letters(&self) -> String { self.drives.iter().map(|d| d.letter).collect() }
     pub fn kept(&self) -> usize { self.drives.iter().map(|d| d.live.len()).sum() }
     /// Does it know everything since then, for this drive?
@@ -67,10 +71,13 @@ impl Log {
             let Some(a) = about(&h) else { d.whole = u64::MAX; continue };
             let first = a.first.max(a.lowest);
             if a.id != d.id { d.live.clear(); }
+            if d.whole == u64::MAX { d.whole = now; }
             // Switched off and on again, or forgotten faster than it was read.
             if a.id != d.id || d.at < first { (d.id, d.at, d.whole) = (a.id, first, now); part = 1.0; }
             else { part = part.max((a.next - d.at) as f64 / a.size.max(1) as f64); }
             match d.read(&h) { Ok(n) => self.changes += n, Err(()) => { d.whole = now; part = 1.0; } }
+            // Never more than this in memory: the older half goes.
+            if d.live.len() > MOST { let mut t: Vec<u64> = d.live.values().map(|f| f.when).collect(); let n = t.len() / 2; let half = *t.select_nth_unstable(n).1; d.live.retain(|_, f| f.when > half); d.live.shrink_to_fit(); d.whole = d.whole.max(half + 1); }
         }
         part
     }

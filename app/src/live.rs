@@ -383,9 +383,9 @@ fn note(jobs: &[shimatsu_remove::helper::Job]) {
 
 /// A list kept from earlier watching. One place for all who read one, so the line in the problem log doesn't tell which.
 fn read_list(file: std::path::PathBuf, send: &dyn Fn(News)) -> Option<watch::Record> {
-    let rec = std::fs::read_to_string(&file).ok().and_then(|t| watch::Record::parse(&t));
+    let rec = watch::one(&file);
     if rec.is_none() { trouble(Problem::WatchRead); send(News::Failed("That list couldn't be read.".into())); }
-    rec.map(|r| watch::Record { file, ..r })
+    rec
 }
 /// Starts the worker. `wake` is called after each piece of news.
 pub fn start(wake: impl Fn() + Send + 'static) -> Live {
