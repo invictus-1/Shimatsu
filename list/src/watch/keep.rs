@@ -267,7 +267,8 @@ fn pause(part: f64, slept: f64) -> u32 { if part <= 0.0 { 15_000 } else { (slept
 
 /// Until `STOP`. Its own thread, please.
 pub fn run(h: &Hands) {
-    let Ok(world) = World::here() else { (h.say)(Said::Failed); return };
+    // Only for the names and versions in Windows' list. The helper, which decides what belongs to whom, knows everything.
+    let Ok(world) = World::folders() else { (h.say)(Said::Failed); return };
     let words = |s: String| (h.say)(Said::Words(s));
     let born = Instant::now();
     let mut bell = Bell::new();

@@ -20,6 +20,14 @@ pub fn folder(id: &GUID) -> Option<Name> {
 
 impl World {
     pub fn here() -> Res<World> {
+        let mut t = World::folders()?;
+        t.installed = installed(&t.sid, &t.windows);
+        crate::guard::add(&mut t);
+        Ok(t)
+    }
+    /// Only where things are, without which programs live there and which of them protect this PC. Enough for reading the
+    /// list of programs, and never for deciding what may go. With many programs the rest takes 20 MB and more.
+    pub fn folders() -> Res<World> {
         let (win, me) = (folder(&FOLDERID_Windows).ok_or(No::Gone)?, folder(&FOLDERID_Profile).ok_or(No::Gone)?);
         let (users, user) = parent(&me)?;
         let mut t = World::usual(&show(&win[..2]), &show(user), &reg::my_sid());
@@ -43,8 +51,6 @@ impl World {
             }
         }
         for v in [&mut t.places, &mut t.closed, &mut t.personal, &mut t.desktops] { v.sort(); v.dedup(); }
-        t.installed = installed(&t.sid, &t.windows);
-        crate::guard::add(&mut t);
         Ok(t)
     }
 }

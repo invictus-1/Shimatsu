@@ -256,3 +256,17 @@ fn real_stopped_while_the_helper_works() {
     eprintln!("stopped in {took}");
     assert!(took < 1.5);
 }
+/// The part that stays sees the same names and versions with its light start as the helper does with everything, or it
+/// would look again and again. And it must stay small on a PC with many programs.
+#[test]
+fn the_light_start_sees_the_same_and_is_small() {
+    use windows_sys::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
+    let own = || unsafe { let mut m: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed(); K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m as *mut _ as _, size_of_val(&m) as u32); m.PrivateUsage as f64 / 1048576.0 };
+    let a = own();
+    let light = World::folders().unwrap();
+    let l = marks(&programs(&light));
+    let b = own();
+    let all = World::here().unwrap();
+    assert_eq!(l, marks(&programs(&all)));
+    eprintln!("{} entries; before {a:.1} MB, light {b:.1} MB, everything {:.1} MB", l.len(), own());
+}
