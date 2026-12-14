@@ -289,7 +289,7 @@ fn a_program_put_into_a_folder_only_the_list_knows() {
     let s = ticked(&p, Some(&r), &home).unwrap();
     assert!(!s.0, "{}", s.1);
 }
-/// For Chris to decide: one "other" file that came into its own folder since takes the tick away, but only if there is a list.
+/// How it is on purpose: one "other" file that came into its own folder since takes the tick away, but only if there is a list.
 #[test]
 #[ignore = "shows how it is: a list makes it more careful than none"]
 fn a_list_takes_the_tick_away() {
