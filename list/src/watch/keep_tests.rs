@@ -78,7 +78,7 @@ fn what_it_knows_survives_being_written_and_not_being_cut_off() {
 }
 #[test]
 fn only_a_finished_helper_counts() {
-    let n = Noted { key: "K".into(), certain: 3, unsure: 1, name: "Lantern\tPro".into() };
+    let n = Noted { key: "K".into(), certain: 3, unsure: 1, name: "Lantern\tPro".into(), first: true, file: "10-0.txt".into() };
     let t = format!("{}\nlost\t0\ndone", n.line());
     assert_eq!(heard(&t), Some(vec![n]));
     for i in 0..t.len() { assert_eq!(heard(&t[..i]), None); }

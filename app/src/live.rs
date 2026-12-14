@@ -41,6 +41,8 @@ pub enum Ask {
     /// Stop watching; nothing is kept.
     WatchCancel,
     /// Show a list kept from earlier again.
+    /// Reads the kept lists again: the tray part may have written one.
+    Records,
     ShowWatched(std::path::PathBuf),
     /// Everything a watched setup brought, when it made no entry to remove it by: into the box.
     TakeBack(std::path::PathBuf),
@@ -738,6 +740,7 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     send(News::Watched(show_watched(rec, &world)));
                     send(News::Records(watch::all()));
                 }
+                Ask::Records => send(News::Records(watch::all())),
                 Ask::ShowWatched(file) => {
                     if let Some(rec) = read_list(file, &send) { send(News::Watched(show_watched(rec, &world))); }
                 }

@@ -43,6 +43,8 @@ const WATCH: usize = 1;
 const LINK: usize = 2;
 /// The hub opens every app's settings this way.
 const SETTINGS: usize = 3;
+/// A click on the tray part's message: which list.
+const NOTED: usize = 4;
 
 /// Shimatsu's picture from its own file, large and small.
 pub fn app_icons() -> (HICON, HICON) {
@@ -93,6 +95,7 @@ fn asked(h: HWND, what: usize, path: String) {
     match what {
         WATCH if is_setup(&path) => start_watch(h, path),
         LINK if path.to_lowercase().ends_with(".lnk") => { APP.with(|a| if let Ok(mut a) = a.try_borrow_mut() { if let Some(a) = a.as_mut() { a.show_link(&path); } }); redraw(h); }
+        NOTED => { with(h, |a| a.show_noted(&path)); redraw(h); }
         SETTINGS => { with(h, |a| a.act(Act::Page(Page::Settings))); redraw(h); }
         _ => {}
     }
@@ -167,6 +170,8 @@ const SIZE: (f32, f32) = (1320.0, 812.0);
 
 /// Beside a portable copy, otherwise where Windows keeps settings.
 fn settings_file() -> Option<PathBuf> { if let Some(f) = setup::portable() { return Some(f); } Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Shimatsu").join("settings.txt")) }
+/// Should the tray part say what it noted? The window writes that, and only the window.
+pub fn tells() -> bool { settings_file().and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|s| !s.lines().any(|l| l.trim() == "tell=1")) }
 /// Returns the saved window rectangle and whether it was maximized.
 fn load(a: &mut App) -> (Option<R>, bool) {
     let (mut rect, mut max) = (None, false);
@@ -174,7 +179,7 @@ fn load(a: &mut App) -> (Option<R>, bool) {
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
-            "motion" | "keep" | "tick" | "quiet" => a.prefs.read(k, v),
+            "motion" | "keep" | "tick" | "quiet" | "tell" => a.prefs.read(k, v),
             "max" => max = v == "1",
             "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
             _ => {}
@@ -253,7 +258,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_MOUSEWHEEL => { with(h, |a| a.wheel((wp >> 16) as i16 as f32 / 120.0)); redraw(h); return 0; }
         WM_KEYDOWN => { with(h, |a| a.key(wp as u32, down(VK_CONTROL))); redraw(h); return 0; }
         WM_CHAR => { if let Some(c) = char::from_u32(wp as u32) { with(h, |a| a.typed(c)); redraw(h); } return 0; }
-        WM_ACTIVATE => { with(h, |a| a.focused = wp & 0xffff != 0); redraw(h); }
+        WM_ACTIVATE => { with(h, |a| { a.focused = wp & 0xffff != 0; if a.focused { a.refresh(); } }); redraw(h); }
         WM_SIZE => {
             if wp == SIZE_MINIMIZED as usize { return 0; }
             with(h, |a| { a.maximized = wp == SIZE_MAXIMIZED as usize; a.cv.resize(lp as i32 & 0xffff, (lp >> 16) as i32 & 0xffff); });
@@ -349,7 +354,7 @@ fn main() {
     if let Some(i) = args.iter().position(|a| a == "--try") { return try_live(PathBuf::from(args.get(i + 1).map_or("try", |s| s)), args.get(i + 2).cloned().unwrap_or_default()); }
     let demo = args.iter().any(|a| a == "--demo");
     let after = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
-    let (what, path) = if let Some(p) = after("--watch") { (WATCH, p) } else if let Some(p) = after("--remove-link") { (LINK, p) } else if args.iter().any(|a| a == "--settings") { (SETTINGS, String::new()) } else { (FRONT, String::new()) };
+    let (what, path) = if let Some(p) = after("--watch") { (WATCH, p) } else if let Some(p) = after("--remove-link") { (LINK, p) } else if args.get(1).is_some_and(|a| a == tray::NOTED) { (NOTED, args.get(2).cloned().unwrap_or_default()) } else if args.iter().any(|a| a == "--settings") { (SETTINGS, String::new()) } else { (FRONT, String::new()) };
     if !demo && unsafe { pass_on(what, &path) } { return; }
     let ended = !demo && keep_log();
     if !demo { tray::tell_trouble(); }
@@ -482,6 +487,29 @@ fn shots(dir: PathBuf) {
         let report = list.iter().map(|e| format!("\n{}  Shimatsu {}\n{}: {}\ncode {}, {}\n", e.when, e.version, e.place, e.what, e.code, e.spot)).collect::<String>();
         a.problems = Some(ui::Problems { list, report: format!("Shimatsu 1.0.0, Windows 10.0.26300\n{report}"), on: true, here: true, stuck: n == 0 });
         snap(&mut a, &format!("problems-{n}"));
+    }
+    // Automatic watching: the page with lists it made, the switch, and what it says when something is off.
+    for (i, th) in THEMES.iter().enumerate() {
+        let on = tray::State { can: true, on: true, runs: true, ..Default::default() };
+        let mut a = fresh(i);
+        (a.records, a.always, a.page) = (demo::lists(), on, Page::Watch);
+        snap(&mut a, &format!("always-watch-{}", th.id));
+        a.page = Page::Settings;
+        a.scroll = 9000.0;
+        a.render();
+        a.scroll = a.room;
+        snap(&mut a, &format!("always-set-{}", th.id));
+        if i > 0 { continue; }
+        for (n, s) in [("off", tray::State { can: true, ..Default::default() }), ("paused", tray::State { paused: true, ..on }), ("ended", tray::State { runs: false, ..on }), ("barred", tray::State { can: true, barred: true, ..Default::default() }), ("failed", tray::State { can: true, failed: true, ..Default::default() }), ("admin", tray::State { admin: true, ..Default::default() }), ("portable", tray::State::default())] {
+            a.always = s;
+            a.page = Page::Settings;
+            a.scroll = 9000.0;
+            a.render();
+            a.scroll = a.room;
+            snap(&mut a, &format!("always-{n}"));
+        }
+        (a.page, a.scroll, a.always) = (Page::Watch, 0.0, tray::State { can: true, ..Default::default() });
+        snap(&mut a, "always-watch-off");
     }
     for i in 0..2 {
         let mut a = fresh(i);

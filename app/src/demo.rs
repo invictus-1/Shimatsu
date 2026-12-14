@@ -192,3 +192,13 @@ pub fn watched() -> Vec<(usize, &'static str, &'static str, u64)> {
         (7, "Not sure", "Quill Print Helper, a second small program", 4 * MB),
     ]
 }
+/// Lists as automatic watching writes them, for pictures.
+pub fn lists() -> Vec<shimatsu_list::watch::Record> {
+    use shimatsu_list::watch::{Auto, Entry, Record, Sure, What};
+    let one = |name: &str, days: u64, n: usize, auto: Auto, joined: bool| {
+        let e = |i: usize| Entry { what: What::File, path: format!("{name} {i}"), new: true, sure: Sure::Certain, why: String::new(), mark: 0 };
+        let start = 1_797_200_000 - days * 86_400;
+        Record { name: name.into(), start, end: start + 40, traced: auto == Auto::No, auto, joined, entries: (0..n).map(e).collect(), ..Record::default() }
+    };
+    vec![one("Lantern Paint", 0, 412, Auto::Seen, false), one("Maple Notes", 1, 87, Auto::Seen, true), one("Quill PDF", 3, 1240, Auto::No, false), one("Cobalt Player", 8, 36, Auto::Later, false), one("Kite Browser", 12, 2051, Auto::Seen, true), one("Fern Backup", 30, 154, Auto::Seen, false)]
+}

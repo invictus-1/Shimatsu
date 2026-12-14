@@ -3,7 +3,7 @@
 //! Installing and removing Shimatsu itself. Setup is Shimatsu's own file: called "Shimatsu-Setup.exe" it opens this
 //! window, and installing copies that same file to Program Files. Nothing is packed inside it or unpacked.
 //! The window runs as the person; one administrator's start of the same file does the work and reports each step.
-use crate::{gfx::{blend, F, R}, icons as ic, live, scene::{self, clamp, ease, Glyph, Show, PANE}, theme::THEMES, ui::{Act, App}, wide};
+use crate::{gfx::{blend, F, R}, icons as ic, live, scene::{self, clamp, ease, Glyph, Show, PANE}, theme::THEMES, tray, ui::{Act, App}, wide};
 use shimatsu_core::{names::*, reg, Vault, World};
 use std::{
     cell::RefCell,
@@ -178,6 +178,8 @@ fn install(h: HWND, desktop: bool, menus: bool) -> u32 {
     let Some(exe) = installed() else { return COPY };
     step(h, 0);
     if !close_open() { return BUSY; }
+    // The part in the tray goes too. `after` starts it again, whatever comes of this.
+    tray::close();
     let here = std::env::current_exe().is_ok_and(|e| same(&e, &exe));
     if !here {
         let Some((me, held)) = hold() else { return COPY };
@@ -204,6 +206,7 @@ fn remove(h: HWND, data: bool) -> u32 {
     let Some(exe) = installed() else { return COPY };
     step(h, 0);
     if !close_open() { return BUSY; }
+    tray::close();
     // The administrator's box first: if it can't be emptied, nothing else has gone yet.
     let home = shimatsu_remove::helper::admin_box();
     if data && !empty(&home, true) { return BOX; }
@@ -215,6 +218,7 @@ fn remove(h: HWND, data: bool) -> u32 {
     step(h, 2);
     let aside = folder(CSIDL_WINDOWS).map(|w| w.join("Temp")).unwrap_or_default();
     if !exe.parent().is_some_and(|d| vacate(d, &aside)) { return COPY; }
+    tray::clear_everyone();
     step(h, 3);
     drop_key(ENTRY);
     step(h, 4);
@@ -420,6 +424,21 @@ fn take_out_as(dir: &Path, what: &[&str], admin: bool) -> bool {
 fn forget_problems() -> bool {
     let Some(d) = problems_folder() else { return true };
     (0..8).any(|i| { if i > 0 { std::thread::sleep(Duration::from_millis(250)); } take_out(&d, &["problems.txt", "problems.tmp", "open.txt"]) })
+}
+/// Did the part in the tray run when this began? An administrator's account can't read the person's own entry.
+static RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Once the administrator's part has ended, however. Still installed: the part in the tray starts again, and ends by itself
+/// if it isn't turned on. Gone: what it remembered goes too. The lists of programs stay, unless the person said otherwise.
+fn after() {
+    let Some(e) = installed() else { return };
+    if is_installed() {
+        // Only a version that knows this part can have had it on.
+        if !RAN.load(std::sync::atomic::Ordering::Relaxed) && !tray::entered() { return; }
+        if reg::raised() { std::mem::forget(as_person(&e, tray::ALWAYS)); } else { let _ = std::process::Command::new(e).arg(tray::ALWAYS).spawn(); }
+        return;
+    }
+    tray::no_entry();
+    take_out(&shimatsu_list::watch::always::folder(), &shimatsu_list::watch::keep::FILES);
 }
 /// What's the person's own and needs no administrator: their box, settings and lists.
 fn forget() -> bool {
@@ -711,6 +730,7 @@ fn xy(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 
 /// Starts the administrator's part on a thread of its own, because Windows' question blocks it.
 fn begin(h: HWND, s: &mut Setup) {
+    RAN.fetch_or(tray::runs(), std::sync::atomic::Ordering::Relaxed);
     let to = h as usize;
     let args = match s.mode { Mode::Install => format!("--install {to} {} {}", s.desktop as u8, s.menus as u8), Mode::Remove => format!("--remove {to} {}", s.data as u8) };
     (s.step, s.shown, s.end) = (0, 0.0, None);
@@ -774,6 +794,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_STEP => { with(|s| if s.screen == Screen::Work { s.step = wp.min(4).max(s.step); }); }
         WM_END => {
             let code = RESULT.with(|r| r.borrow_mut().take()).and_then(|r| r.try_recv().ok()).flatten();
+            after();
             with(|s| {
                 // Believe the files, not only the number.
                 let code = if code == Some(DONE) && is_installed() != (s.mode == Mode::Install) { Some(99) } else { code };
@@ -818,7 +839,9 @@ pub fn run(mode: Mode, quiet: bool, theme: usize, still: Option<()>) -> i32 {
     let had = is_installed();
     let (desktop, menus) = (!had || links()[1].as_ref().is_some_and(|l| l.exists()), !had || key_there(MENUS[0].0));
     if quiet {
+        RAN.store(tray::runs(), std::sync::atomic::Ordering::Relaxed);
         let c = as_admin(&if mode == Mode::Install { format!("--install 0 {} {}", desktop as u8, menus as u8) } else { "--remove 0 0".into() });
+        after();
         if c == Some(DONE) && mode == Mode::Remove { forget_problems(); }
         return c.map_or(1, |c| c as i32);
     }

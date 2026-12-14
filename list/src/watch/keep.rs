@@ -149,6 +149,8 @@ impl Known {
 }
 const FILE: &str = "waiting.txt";
 const PAUSED: &str = "paused";
+/// All that may lie there. `trouble` is the tray part's own.
+pub const FILES: [&str; 6] = ["before.bin", "before.bin.new", FILE, "waiting.txt.new", PAUSED, "trouble"];
 /// Paused by the person. Stays so after a restart, until they say otherwise.
 pub fn paused() -> bool { folder().join(PAUSED).exists() }
 pub fn set_paused(on: bool) -> std::io::Result<()> {
@@ -156,7 +158,7 @@ pub fn set_paused(on: bool) -> std::io::Result<()> {
     if on { std::fs::create_dir_all(folder())?; std::fs::write(f, "") } else { match std::fs::remove_file(f) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) } }
 }
 /// What it remembers of this PC goes when it's turned off. The lists of programs stay.
-pub fn forget() { for f in ["before.bin", "before.bin.new", FILE, "waiting.txt.new", PAUSED] { let _ = std::fs::remove_file(folder().join(f)); } let _ = std::fs::remove_dir(folder()); }
+pub fn forget() { for f in FILES { let _ = std::fs::remove_file(folder().join(f)); } let _ = std::fs::remove_dir(folder()); }
 
 // ---- the helper ----
 
@@ -173,10 +175,12 @@ fn drop_halves(dir: &std::path::Path, old: u64) {
 
 /// A program it wrote down.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Noted { pub key: String, pub certain: usize, pub unsure: usize, pub name: String }
+pub struct Noted { pub key: String, pub certain: usize, pub unsure: usize, pub name: String, /// New, and seen as it came: no update, and not found afterwards.
+    pub first: bool, /// The name of its list.
+    pub file: String }
 impl Noted {
-    fn line(&self) -> String { format!("noted\t{}\t{}\t{}\t{}", esc(&self.key), self.certain, self.unsure, esc(&self.name)) }
-    fn read(l: &str) -> Option<Noted> { match l.split('\t').collect::<Vec<_>>()[..] { ["noted", k, c, u, n] => Some(Noted { key: unesc(k), certain: c.parse().ok()?, unsure: u.parse().ok()?, name: unesc(n) }), _ => None } }
+    fn line(&self) -> String { format!("noted\t{}\t{}\t{}\t{}\t{}\t{}", esc(&self.key), self.certain, self.unsure, esc(&self.name), self.first as u8, esc(&self.file)) }
+    fn read(l: &str) -> Option<Noted> { match l.split('\t').collect::<Vec<_>>()[..] { ["noted", k, c, u, n, first, f] => Some(Noted { key: unesc(k), certain: c.parse().ok()?, unsure: u.parse().ok()?, name: unesc(n), first: first == "1", file: unesc(f) }), _ => None } }
 }
 const DONE: &str = "done";
 /// The helper's whole work. It has its own short life, so the part that stays never needs much memory.
@@ -205,7 +209,7 @@ pub fn work(what: &str, told: &str) -> Option<String> {
         // First the lists, then the books: cut off between the two, the next look finds the same again and adds nothing twice.
         r.save().ok()?;
         let n = |s: Sure| r.entries.iter().filter(|e| e.sure == s).count();
-        out += &(Noted { key: r.keys.first().cloned().unwrap_or_default(), certain: n(Sure::Certain), unsure: n(Sure::Probably), name: r.name.clone() }.line() + "\n");
+        out += &(Noted { key: r.keys.first().cloned().unwrap_or_default(), certain: n(Sure::Certain), unsure: n(Sure::Probably), name: r.name.clone(), first: r.adds.is_empty() && r.auto == super::Auto::Seen, file: r.file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()) }.line() + "\n");
     }
     // Another setup began meanwhile. Its first traces would be in the new books already, and nobody would see them as new.
     let more = setups(time).iter().any(|p| !known.told.setups.iter().any(|s| s.file == p.file));

@@ -14,6 +14,8 @@ pub const CLASS: *const u16 = w!("ShimatsuTray");
 pub const ALWAYS: &str = "--always";
 /// Starts its short-lived helper.
 pub const LOOK: &str = "--look";
+/// Opens the window with a list it made.
+pub const NOTED: &str = "--noted";
 const RUN: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
 /// Where Task Manager notes what it switched off.
 const APPROVED: *const u16 = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
@@ -21,6 +23,8 @@ const NAME: *const u16 = w!("Shimatsu");
 const WM_ICON: u32 = WM_APP + 1;
 /// Turn off: from the settings, or from the menu here.
 const WM_OFF: u32 = WM_APP + 2;
+/// The worker has noted something.
+const WM_TELL: u32 = WM_APP + 3;
 const RETRY: usize = 1;
 const OPEN: usize = 1;
 const PAUSE: usize = 2;
@@ -35,7 +39,7 @@ fn value(key: *const u16, kinds: u32) -> Option<Vec<u8>> {
 }
 fn drop_value(key: *const u16) -> bool { matches!(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, key, NAME) }, 0 | ERROR_FILE_NOT_FOUND) }
 /// Is there an entry at sign-in, and is it ours?
-fn entered() -> bool {
+pub fn entered() -> bool {
     let has = value(RUN, RRF_RT_REG_SZ).map(|b| String::from_utf16_lossy(&reg::u16s(&b)).trim_end_matches('\0').to_string());
     has.is_some() && has.map(|h| h.to_lowercase()) == line().map(|l| l.to_lowercase())
 }
@@ -52,12 +56,66 @@ pub fn turn_on() -> bool {
     let _ = keep::set_paused(false);
     std::env::current_exe().is_ok_and(|e| Command::new(e).arg(ALWAYS).spawn().is_ok())
 }
+/// How things stand, for the Settings and Watch pages.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct State { /// This Shimatsu is the installed one.
+    pub can: bool, /// It isn't possible because this window has administrator rights.
+    pub admin: bool, pub on: bool, /// Windows' own list of what starts has it turned off.
+    pub barred: bool, pub paused: bool, pub runs: bool, /// Turning it on or off didn't work just now.
+    pub failed: bool }
+impl State {
+    pub fn words(&self) -> &'static str {
+        if self.admin { "Only when you start one. This Shimatsu was started as administrator, so it can't turn on watching by itself." }
+        else if !self.can { "Only when you start one. Watching by itself needs the installed Shimatsu: a portable one may not be there at the next sign-in." }
+        else if self.failed { "Windows didn't let Shimatsu change that. Try again, or look under Startup apps in Windows' Settings." }
+        else if !self.on { if self.barred { "Windows' list of startup apps has it turned off. Press Always to turn it on again." } else { "Only when you start one with Shimatsu." } }
+        else if self.paused { "Paused from the icon beside the clock. Press Always to go on." }
+        else if !self.runs { "It's on, but it isn't running right now. Press Always to start it again." }
+        else { "A small part of Shimatsu starts when you sign in, with an icon beside the clock. It notes what new programs bring, so removing them later is clean. It only looks, has no administrator rights, and sends nothing anywhere." }
+    }
+}
+pub fn state() -> State {
+    let (can, on) = (possible(), is_on());
+    State { can, admin: reg::raised(), on, barred: !on && entered(), paused: keep::paused(), runs: runs(), failed: false }
+}
+/// After a pause.
+pub fn go_on() -> bool {
+    let h = window();
+    if h.is_null() { return turn_on(); }
+    !keep::paused() || unsafe { PostMessageW(h, WM_COMMAND, PAUSE, 0) } != 0
+}
+/// Asks it to end and waits a moment, for an update or the removal. It stays turned on.
+pub fn close() {
+    let h = window();
+    if h.is_null() { return; }
+    unsafe { PostMessageW(h, WM_CLOSE, 0, 0); }
+    for _ in 0..140 { if window().is_null() { return; } std::thread::sleep(Duration::from_millis(50)); }
+}
+/// Shimatsu is gone: nobody on this PC should start it any more. Only as administrator, and only entries that are ours.
+/// Who isn't signed in right now keeps one that leads nowhere; Windows passes over those.
+pub fn clear_everyone() {
+    let Some(l) = line() else { return };
+    let text = |k: *const u16| unsafe { String::from_utf16_lossy(std::slice::from_raw_parts(k, (0..).take_while(|i| *k.add(*i) != 0).count())) };
+    for i in 0.. {
+        let (mut b, mut n) = ([0u16; 256], 256u32);
+        match unsafe { RegEnumKeyExW(HKEY_USERS, i, b.as_mut_ptr(), &mut n, null(), null_mut(), null_mut(), null_mut()) } { 0 => {} ERROR_MORE_DATA => continue, _ => return }
+        let who = String::from_utf16_lossy(&b[..n as usize]);
+        let (run, approved) = (wide(&format!("{who}\\{}", text(RUN))), wide(&format!("{who}\\{}", text(APPROVED))));
+        let (mut v, mut n) = ([0u16; 1024], 2048u32);
+        if unsafe { RegGetValueW(HKEY_USERS, run.as_ptr(), NAME, RRF_RT_REG_SZ, null_mut(), v.as_mut_ptr() as _, &mut n) } != 0 { continue; }
+        if !String::from_utf16_lossy(&v[..n as usize / 2]).trim_end_matches('\0').eq_ignore_ascii_case(&l) { continue; }
+        unsafe { RegDeleteKeyValueW(HKEY_USERS, run.as_ptr(), NAME); RegDeleteKeyValueW(HKEY_USERS, approved.as_ptr(), NAME); }
+    }
+}
+/// Takes this person's entry away, whatever runs.
+pub fn no_entry() -> bool { drop_value(RUN) && drop_value(APPROVED) }
 pub fn turn_off() -> bool {
-    let gone = drop_value(RUN) && drop_value(APPROVED);
+    let gone = no_entry();
     let h = window();
     if h.is_null() { keep::forget(); } else { unsafe { PostMessageW(h, WM_OFF, 0, 0); } }
     gone
 }
+pub fn runs() -> bool { !window().is_null() }
 fn window() -> HWND { unsafe { FindWindowW(CLASS, null()) } }
 
 // ---- the trouble it had ----
@@ -77,6 +135,11 @@ pub fn look(what: &str) -> i32 {
 
 // ---- the part that stays ----
 
+/// What it noted since the last message.
+static FRESH: Mutex<Vec<keep::Noted>> = Mutex::new(vec![]);
+/// The list the message on the screen is about.
+static SAID: Mutex<String> = Mutex::new(String::new());
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static ICONS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 static TASKBAR: AtomicU32 = AtomicU32::new(0);
@@ -107,6 +170,7 @@ pub fn stay() {
         // Never shown. An ordinary window all the same: only those are told when the taskbar starts anew or Windows shuts down.
         let h = CreateWindowExW(0, CLASS, w!("Shimatsu"), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
         if h.is_null() { return; }
+        WINDOW.store(h as isize, Relaxed);
         keep::PAUSE.store(keep::paused(), Relaxed);
         put_icon(h, true);
         *THREAD.lock().unwrap() = std::thread::Builder::new().stack_size(512 << 10).spawn(watch).ok();
@@ -124,7 +188,10 @@ fn watch() {
         },
         say: &|s| match s {
             Said::Failed => { let f = trouble_file(); let _ = f.parent().map(std::fs::create_dir_all); let _ = std::fs::write(f, ""); try_log("failed"); }
-            Said::Noted(_) => {}
+            Said::Noted(n) => {
+                if let Ok(mut f) = FRESH.lock() { f.extend(n.iter().filter(|n| n.first).cloned()); }
+                unsafe { PostMessageW(WINDOW.load(Relaxed) as HWND, WM_TELL, 0, 0); }
+            }
             Said::Words(w) => try_log(&w),
         },
     });
@@ -160,6 +227,39 @@ unsafe fn put_icon(h: HWND, new: bool) {
     KillTimer(h, RETRY);
     if new { n.Anonymous.uVersion = NOTIFYICON_VERSION_4; Shell_NotifyIconW(NIM_SETVERSION, &n); }
 }
+/// A name somebody else chose, short enough for a message and in one line.
+fn neat(s: &str, most: usize) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.encode_utf16().count() <= most { return s; }
+    let (mut out, mut n) = (String::new(), 1);
+    for c in s.chars() { n += c.len_utf16(); if n > most { break; } out.push(c); }
+    out.trim_end().to_string() + "…"
+}
+/// The message's two lines.
+fn message(v: &[keep::Noted]) -> Option<(String, String)> {
+    let n: usize = v.iter().map(|n| n.certain).sum();
+    let things = if n == 1 { "one thing".to_string() } else { format!("{} things", crate::ui::commas(n)) };
+    Some(match v {
+        [] => return None,
+        [a] => (format!("{} was installed", neat(&a.name, 45)), format!("Shimatsu noted {things} that came with it.")),
+        _ => (format!("{} programs were installed", v.len()), format!("{}. Shimatsu noted {things} that came with them.", neat(&v.iter().map(|a| neat(&a.name, 40)).collect::<Vec<_>>().join(", "), 170))),
+    })
+}
+unsafe fn tell(h: HWND) {
+    let v = FRESH.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default();
+    if !crate::tells() { return; }
+    let Some((title, text)) = message(&v) else { return };
+    if let Ok(mut s) = SAID.lock() { *s = if let [a] = &v[..] { a.file.clone() } else { String::new() }; }
+    try_log(&format!("said: {title} | {text}"));
+    let mut n: NOTIFYICONDATAW = std::mem::zeroed();
+    // Windows keeps it back while the person doesn't want to be disturbed. No sound.
+    (n.cbSize, n.hWnd, n.uID, n.uFlags, n.dwInfoFlags, n.hBalloonIcon) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1, NIF_INFO, NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME, crate::app_icons().0);
+    let put = |to: &mut [u16], s: &str| { let last = to.len() - 1; for (a, b) in to[..last].iter_mut().zip(s.encode_utf16()) { *a = b; } };
+    put(&mut n.szInfoTitle, &title);
+    put(&mut n.szInfo, &text);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
 unsafe fn drop_icon(h: HWND) { let mut n: NOTIFYICONDATAW = std::mem::zeroed(); (n.cbSize, n.hWnd, n.uID) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1); Shell_NotifyIconW(NIM_DELETE, &n); }
 
 unsafe fn menu(h: HWND, x: i32, y: i32) {
@@ -188,7 +288,7 @@ unsafe fn choose(h: HWND, c: usize) {
             keep::call();
             put_icon(h, false);
         }
-        OFF => { drop_value(RUN); drop_value(APPROVED); PostMessageW(h, WM_OFF, 0, 0); }
+        OFF => { no_entry(); PostMessageW(h, WM_OFF, 0, 0); }
         _ => {}
     }
 }
@@ -199,6 +299,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             match (lp & 0xffff) as u32 {
                 // A click, or Enter on it.
                 NIN_SELECT | NIN_KEYSELECT => choose(h, OPEN),
+                NIN_BALLOONUSERCLICK => { let f = SAID.lock().map(|s| s.clone()).unwrap_or_default(); if let Ok(e) = std::env::current_exe() { let _ = Command::new(e).args([NOTED, &f]).spawn(); } }
                 WM_CONTEXTMENU => menu(h, wp as i16 as i32, (wp >> 16) as i16 as i32),
                 _ => {}
             }
@@ -206,6 +307,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_COMMAND if matches!(wp, OPEN | PAUSE | OFF) => { choose(h, wp); return 0; }
         WM_TIMER if wp == RETRY => { put_icon(h, true); return 0; }
+        WM_TELL => { tell(h); return 0; }
         WM_OFF => { stop(); keep::forget(); DestroyWindow(h); return 0; }
         // Windows shuts down or signs out, or Shimatsu is being updated.
         WM_ENDSESSION => { if wp != 0 { stop(); } return 0; }
@@ -245,4 +347,29 @@ unsafe fn gray(icon: HICON) -> Option<HICON> {
     DeleteObject(i.hbmColor as _);
     DeleteObject(i.hbmMask as _);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn messages_fit_and_hold_one_line() {
+        let one = |name: &str, certain| keep::Noted { key: "K".into(), certain, unsure: 0, name: name.into(), first: true, file: "1-0.txt".into() };
+        assert_eq!(message(&[]), None);
+        assert_eq!(message(&[one("Lantern", 42)]).unwrap(), ("Lantern was installed".to_string(), "Shimatsu noted 42 things that came with it.".to_string()));
+        assert_eq!([0, 999, 1000, 1234567].map(crate::ui::commas), ["0", "999", "1,000", "1,234,567"]);
+        assert_eq!(message(&[one("Lantern", 1)]).unwrap().1, "Shimatsu noted one thing that came with it.");
+        let long: Vec<_> = (0..40).map(|i| one(&format!("{}\r\n\u{202e}{i}", "𠮷".repeat(90)), usize::MAX / 50)).collect();
+        for v in [&long[..1], &long[..2], &long[..]] {
+            let (a, b) = message(v).unwrap();
+            assert!(a.encode_utf16().count() < 64 && b.encode_utf16().count() < 256, "{} {}", a.encode_utf16().count(), b.encode_utf16().count());
+            assert!(!a.contains('\n') && !b.contains('\n'));
+        }
+    }
+    #[test]
+    fn every_state_has_its_own_words() {
+        let on = State { can: true, on: true, runs: true, ..State::default() };
+        let all = [on, State { paused: true, ..on }, State { runs: false, ..on }, State { can: true, ..State::default() }, State { can: true, barred: true, ..State::default() }, State { failed: true, ..on }, State { admin: true, ..State::default() }, State::default()].map(|s| s.words());
+        for (i, a) in all.iter().enumerate() { assert!(!all[i + 1..].contains(a), "{a}"); }
+    }
 }
