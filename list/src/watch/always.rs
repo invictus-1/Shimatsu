@@ -239,9 +239,9 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     // Right on a drive, or anywhere else people make folders themselves, one called "Tools", or nothing like the program, can be
     // theirs and have things in it already. Without its own setup, such a folder has to be about as new as the entry.
     let gathers = |p: &Program, h: &str| { let name = h.rsplit('\\').next().unwrap_or(""); !who::good(&who::product(name)) || !Who::light(p).named(name) };
-    let outside = |h: &str| (h.contains(r"\temp\") || !roots.iter().any(|r| r.contains('\\') && !(r[1..].starts_with(r":\users\") && r.matches('\\').count() == 2) && !rules::personal(&format!(r"{r}\x")) && h.starts_with(&format!(r"{r}\"))));
+    let outside = |h: &str| h.contains(r"\temp\") || !roots.iter().any(|r| r.contains('\\') && !(r[1..].starts_with(r":\users\") && r.matches('\\').count() == 2) && !rules::personal(&format!(r"{r}\x")) && h.starts_with(&format!(r"{r}\")));
     let entered = |p: &Program| new.iter().filter(|n| n.what == What::Key && p.keys.iter().any(|k| show(k).eq_ignore_ascii_case(&n.path))).map(|n| n.when).min().or_else(|| entry_time(p));
-    let filled = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; outside(h) && gathers(p, h) && began(p).is_none() && setups.len() != 1 && entered(p).is_some_and(|e| std::fs::metadata(h).is_ok_and(|m| m.creation_time() + 600 * SECOND < e)) };
+    let filled = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; outside(h) && gathers(p, h) && began(p).is_none() && !(setups.iter().all(|s| s.file.eq_ignore_ascii_case(&setups[0].file)) && !setups.is_empty()) && entered(p).is_some_and(|e| std::fs::metadata(h).is_ok_and(|m| m.creation_time() + 600 * SECOND < e)) };
     let mut walk: Vec<String> = vec![];
     let mut programs: Vec<Came> = came.iter().zip(&base).map(|(p, base)| {
         let all: Vec<&Program> = [*p].into_iter().chain(packed_in.iter().filter(|(k, _)| *k == p.keys).map(|x| x.1)).collect();
@@ -375,8 +375,10 @@ fn its_setups<'a>(p: &Program, setups: &'a [Process]) -> Vec<&'a Process> {
 }
 /// Which setup brought it. With several at once, only if a setup's own name says so.
 fn setup_of(p: &Program, setups: &[Process], programs: usize) -> String {
-    if let ([s], 1) = (setups, programs) { return s.file.clone(); }
-    if let [s] = its_setups(p, setups)[..] { s.file.clone() } else { String::new() }
+    // The same one started twice is one.
+    let one = |v: &[&Process]| v.first().filter(|f| v.iter().all(|s| s.file.eq_ignore_ascii_case(&f.file))).map(|f| f.file.clone());
+    if programs == 1 { if let Some(f) = one(&setups.iter().collect::<Vec<_>>()) { return f; } }
+    one(&its_setups(p, setups)).unwrap_or_default()
 }
 
 // ---- waiting ----
