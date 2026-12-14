@@ -48,7 +48,7 @@ const GIVE_UP: u64 = 12 * 3600;
 pub struct Waiter { pub phase: Phase, pub runs: Vec<Process>, pub again: Vec<String>, last: (u64, usize) }
 impl Waiter {
     pub fn see(&mut self, t: u64, s: &Sight) -> Do {
-        if s.rang { self.phase = match self.phase { Phase::Coming { rang, .. } => Phase::Coming { rang, moved: t, due: 0 }, _ => Phase::Coming { rang: t, moved: t, due: 0 } }; }
+        if s.rang { self.phase = match self.phase { Phase::Coming { rang, due, .. } => Phase::Coming { rang, moved: t, due }, _ => Phase::Coming { rang: t, moved: t, due: 0 } }; }
         if self.phase == Phase::Quiet { return Do::Sleep; }
         for p in &s.running { if !self.runs.iter().any(|r| r.file == p.file && (r.since == p.since || r.id == p.id)) { self.runs.push(p.clone()); } }
         let there = !s.running.is_empty() || s.works;
@@ -59,8 +59,10 @@ impl Waiter {
             Phase::Quiet => Do::Sleep,
             Phase::Coming { rang, moved, due } => {
                 if moves { *moved = t; }
+                // The window works itself: all waiting begins anew after that.
+                if s.busy { (*rang, *due) = (t, 0); return Do::Sleep; }
                 let (still, long) = (t - *moved, t - *rang);
-                if s.busy || !(if there { still >= STILL || long >= LONG } else { still >= CALM }) { *due = 0; return Do::Sleep; }
+                if long < LONG && still < if there { STILL } else { CALM } { return Do::Sleep; }
                 if *due == 0 { *due = t; }
                 if s.hold && t - *due < HOLD { Do::Sleep } else { Do::Look }
             }
@@ -75,12 +77,11 @@ impl Waiter {
             }
         }
     }
-    /// After a look. `noted`: the programs it wrote down. `open`: their setup is still there. `now`: in Windows' time.
-    pub fn looked(&mut self, t: u64, open: bool, noted: Vec<String>, now: u64) {
+    /// After a look. `noted`: the programs it wrote down. `open`: their setup is still there. It keeps its beginning: a long
+    /// setup may make its own entry only at the end, and what was noted already isn't noted twice.
+    pub fn looked(&mut self, t: u64, open: bool, noted: Vec<String>) {
         for n in noted { if !self.again.contains(&n) { self.again.push(n); } }
         if !open || self.again.is_empty() { *self = Waiter::default(); return; }
-        // From here on only what comes now is new.
-        for r in &mut self.runs { r.since = now; }
         self.phase = Phase::Open { since: t, gone: None };
     }
     /// How long to the next look around, in milliseconds. `None`: as the journal wants it.
@@ -257,8 +258,8 @@ pub struct Hands<'a> {
     pub say: &'a dyn Fn(Said),
 }
 
-/// Seconds since the PC was started.
-fn up() -> u64 { unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() / 1000 } }
+/// Did the person sign in just now? The desktop's age says so; the PC's doesn't, with Windows' fast startup.
+fn fresh() -> bool { let now = windows_now(); processes().iter().filter(|p| p.name.eq_ignore_ascii_case("explorer.exe")).map(|p| p.since).min().is_some_and(|s| now.saturating_sub(s) < 300 * SECOND) }
 /// How long until the journal is read again: the less, the faster it fills.
 fn pause(part: f64, slept: f64) -> u32 { if part <= 0.0 { 15_000 } else { (slept.max(1.0) * 0.2 / part * 1000.0).clamp(5_000.0, 15_000.0) as u32 } }
 
@@ -270,14 +271,15 @@ pub fn run(h: &Hands) {
     let mut bell = Bell::new();
     *CALL.lock().unwrap() = Some(bell.call());
     // Just signed in: everything starts now, and this can wait. Not if it was turned on this moment.
-    let mut rest = if up() < 300 && folder().join("before.bin").exists() { 60 } else { 0 };
+    let mut rest = if fresh() && folder().join("before.bin").exists() { 60 } else { 0 };
     'afresh: loop {
-        if PAUSE.load(Relaxed) { forget_waiting(); through_pause(h, &mut bell); rest = 0; }
+        let mut begun = None;
+        if PAUSE.load(Relaxed) { forget_waiting(); begun = through_pause(h, &mut bell); rest = 0; }
         if STOP.load(Relaxed) { return; }
-        let here = windows_now();
+        let (log, here) = begun.unwrap_or_else(|| { let now = windows_now(); (Log::begin(now), now) });
         let mut awake = here;
         let mut w = Waiter::default();
-        let (mut log, mut floor) = (Log::begin(awake), awake);
+        let (mut log, mut floor) = (log, awake);
         let mut was = Books::marks();
         if was.is_some() {
             if let Some(k) = Known::load() {
@@ -303,7 +305,10 @@ pub fn run(h: &Hands) {
             if t >= rest && t >= wait_until {
                 if was.is_none() {
                     // Nothing to compare with yet, or it was damaged.
-                    if (h.help)("first", "").as_deref().map(heard).is_some_and(|x| x.is_some()) { was = Books::marks(); floor = windows_now(); words("first look done".into()); fails = 0; }
+                    let now = windows_now();
+                    let done = (h.help)("first", "").as_deref().and_then(heard).is_some();
+                    if STOP.load(Relaxed) { return; }
+                    if done { was = Books::marks(); floor = now; words("first look done".into()); fails = 0; }
                     if was.is_none() { fails += 1; wait_until = t + 600 * fails.min(6); if fails == 3 { (h.say)(Said::Failed); } }
                 }
                 // The names alone, in case the bell doesn't ring, and once at the start.
@@ -316,7 +321,7 @@ pub fn run(h: &Hands) {
                 let mut s = Sight::default();
                 if rang || w.phase != Phase::Quiet {
                     // The clock may have been set back.
-                    floor = floor.min(windows_now());
+                    if floor > windows_now() { floor = windows_now().saturating_sub(3 * 3600 * SECOND); }
                     // Windows' installer stays a while after its work, so it says itself when that is done.
                     let (packages, running): (Vec<Process>, Vec<Process>) = setups(floor).into_iter().partition(|p| p.name.eq_ignore_ascii_case("msiexec.exe"));
                     s = Sight { rang, running, works: installer_works(), busy: (h.busy)(), hold: hold() };
@@ -333,11 +338,14 @@ pub fn run(h: &Hands) {
                     // Something was written to Windows' list, but no program came, went or has another version: nothing to look for.
                     let same = w.again.is_empty() && was.as_ref() == Some(&marks(&programs(&world)));
                     let said = if same { Some(format!("nothing new\n{DONE}")) } else { (h.help)("look", &known(&w, &log, awake, floor).text()) };
+                    // Stopped meanwhile: no failure, and what it waited for is on disk.
+                    if said.is_none() && STOP.load(Relaxed) { return; }
                     match said.as_deref().and_then(heard) {
                         Some(noted) => {
                             words(format!("looked{}: {}", if open { ", its setup is still open" } else { "" }, said.unwrap_or_default().replace('\n', " | ")));
-                            w.looked(t, open, noted.iter().map(|n| n.key.clone()).collect(), now);
-                            if w.phase == Phase::Quiet { floor = now; }
+                            w.looked(t, open, noted.iter().map(|n| n.key.clone()).collect());
+                            // A setup that is still open is seen again when something else comes from it.
+                            if w.phase == Phase::Quiet && !open { floor = now; }
                             // If something changed while it looked, the bell has rung or the names say so.
                             (was, names, fails) = (Books::marks(), None, 0);
                             if !noted.is_empty() { (h.say)(Said::Noted(&noted)); }
@@ -352,7 +360,7 @@ pub fn run(h: &Hands) {
                     save(&w, &log, awake, floor);
                     tidy = Instant::now();
                     if w.phase == Phase::Quiet { awake = here; words(format!("waiting: {} changes read, {} kept", log.changes, log.kept())); }
-                } else if names.is_some() && fails == 0 && tidy.elapsed() > Duration::from_secs(60) {
+                } else if (names.is_some() || was.is_some() && w.phase != Phase::Quiet) && fails == 0 && tidy.elapsed() > Duration::from_secs(60) {
                     tidy = Instant::now();
                     let now = windows_now();
                     if w.phase == Phase::Quiet {
@@ -374,14 +382,17 @@ fn known(w: &Waiter, log: &Log, awake: u64, floor: u64) -> Known { Known { told:
 /// If it can't be written, a restart in the middle knows less. Nothing else depends on it.
 fn save(w: &Waiter, log: &Log, awake: u64, floor: u64) { let _ = known(w, log, awake, floor).save(); }
 fn forget_waiting() { let _ = std::fs::remove_file(folder().join(FILE)); }
-/// Sleeps through a pause, then remembers how things are now.
-fn through_pause(h: &Hands, bell: &mut Bell) {
+/// Sleeps through a pause, then remembers how things are now. The journal is read from before that on.
+fn through_pause(h: &Hands, bell: &mut Bell) -> Option<(Log, u64)> {
     (h.say)(Said::Words("paused".into()));
     while PAUSE.load(Relaxed) && !STOP.load(Relaxed) { bell.wait(u32::MAX); }
-    if STOP.load(Relaxed) { return; }
+    if STOP.load(Relaxed) { return None; }
+    let now = windows_now();
+    let log = Log::begin(now);
     // What came meanwhile isn't noted. If this fails, the old books have to go, or it would be.
     if (h.help)("first", "").as_deref().and_then(heard).is_none() { let _ = std::fs::remove_file(folder().join("before.bin")); }
     (h.say)(Said::Words("going on".into()));
+    Some((log, now))
 }
 
 #[cfg(test)]

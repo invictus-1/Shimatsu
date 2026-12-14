@@ -49,6 +49,12 @@ pub fn no_boxes() {
     unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, null_mut()); }
 }
 
+/// The same for everything this start does and starts, for the parts nobody sees.
+pub fn no_boxes_ever() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX};
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX); }
+}
+
 /// Runs `line` the way Windows would, in a job of its own so everything it starts can be followed.
 pub fn start(line: &str) -> Start { begin(None, line) }
 /// Runs exactly this file and nothing Windows might find instead, with `rest` after it.

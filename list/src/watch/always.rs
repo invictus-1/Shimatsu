@@ -30,6 +30,12 @@ pub fn marks(list: &[Program]) -> Vec<(String, String)> {
     v
 }
 
+/// Lies where setups lie: in the folder for temporary files, or in Downloads itself or one folder further.
+fn unpacked(low: &str) -> bool {
+    (low.contains(r"\appdata\local\temp\") || low.rsplit_once(r"\downloads\").is_some_and(|(_, rest)| rest.matches('\\').count() < 2))
+}
+/// What a programmer's tools build and start all day, also under names like "x-setup.exe".
+fn built(low: &str) -> bool { [r"\debug\build\", r"\debug\deps\", r"\release\build\", r"\release\deps\", r"\target\debug\", r"\target\release\", r"\node_modules\"].iter().any(|w| low.contains(w)) }
 /// A setup's name without its ending: Inno Setup unpacks "x.exe" as "x.tmp" and goes on there.
 fn stem(name: &str) -> String { name.rsplit_once('.').map_or(name, |n| n.0).to_lowercase() }
 
@@ -99,7 +105,7 @@ pub fn setups(after: u64) -> Vec<Process> {
     let mut out: Vec<Process> = vec![];
     let like = |p: &Process, file: &str| {
         let (name, low) = (p.name.to_lowercase(), file.to_lowercase());
-        !NOT.contains(&name.as_str()) && (name == "msiexec.exe" || ["setup", "install", ".tmp"].iter().any(|w| name.contains(w)) || low.contains(r"\appdata\local\temp\") || low.contains(r"\downloads\"))
+        !NOT.contains(&name.as_str()) && !built(&low) && (name == "msiexec.exe" || ["setup", "install", ".tmp"].iter().any(|w| name.contains(w)) || unpacked(&low))
     };
     for p in all.iter().filter(|p| p.since > after && p.id > 4) {
         let file = file_of(p.id);
@@ -378,6 +384,7 @@ impl Bell {
     pub fn wait(&mut self, ms: u32) -> bool {
         let e: Vec<HANDLE> = self.places.iter().map(|p| p.event).chain([self.call]).collect();
         let r = unsafe { windows_sys::Win32::System::Threading::WaitForMultipleObjects(e.len() as u32, e.as_ptr(), 0, ms) };
+        if r == WAIT_FAILED { std::thread::sleep(std::time::Duration::from_secs(1)); }
         let i = r.wrapping_sub(WAIT_OBJECT_0) as usize;
         if i >= self.places.len() { return false; }
         let was = self.places[i].there;

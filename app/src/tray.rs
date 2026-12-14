@@ -78,6 +78,8 @@ pub fn state() -> State {
     let (can, on) = (possible(), is_on());
     State { can, admin: reg::raised(), on, barred: !on && entered(), paused: keep::paused(), runs: runs(), failed: false }
 }
+/// Turned on, but something ended it: the window starts it again.
+pub fn revive() { if possible() && is_on() && !runs() { if let Ok(e) = std::env::current_exe() { let _ = Command::new(e).arg(ALWAYS).spawn(); } } }
 /// After a pause.
 pub fn go_on() -> bool {
     let h = window();
@@ -128,6 +130,7 @@ pub fn tell_trouble() { let f = trouble_file(); if f.exists() && std::fs::remove
 
 pub fn look(what: &str) -> i32 {
     use std::io::{Read, Write};
+    shimatsu_remove::run::no_boxes_ever();
     let mut told = String::new();
     if reg::raised() || std::io::stdin().read_to_string(&mut told).is_err() { return 1; }
     match keep::work(what, &told) { Some(s) if std::io::stdout().write_all(s.as_bytes()).is_ok() => 0, _ => 1 }
@@ -139,6 +142,7 @@ pub fn look(what: &str) -> i32 {
 static FRESH: Mutex<Vec<keep::Noted>> = Mutex::new(vec![]);
 /// The list the message on the screen is about.
 static SAID: Mutex<String> = Mutex::new(String::new());
+static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static ICONS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
@@ -158,6 +162,9 @@ unsafe fn alone() -> bool {
 }
 pub fn stay() {
     if reg::raised() || !entered() { return; }
+    shimatsu_remove::run::no_boxes_ever();
+    // Not in the folder it was started from: that may be on a stick somebody wants to take out.
+    if let Some(w) = std::env::var_os("SystemRoot") { let _ = std::env::set_current_dir(w); }
     unsafe {
         if !alone() { return; }
         let icon = crate::app_icons().1;
@@ -169,7 +176,8 @@ pub fn stay() {
         RegisterClassExW(&wc);
         // Never shown. An ordinary window all the same: only those are told when the taskbar starts anew or Windows shuts down.
         let h = CreateWindowExW(0, CLASS, w!("Shimatsu"), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
-        if h.is_null() { return; }
+        // Turned off while this waited for the one before it to go.
+        if h.is_null() || !entered() { return; }
         WINDOW.store(h as isize, Relaxed);
         keep::PAUSE.store(keep::paused(), Relaxed);
         put_icon(h, true);
@@ -195,6 +203,8 @@ fn watch() {
             Said::Words(w) => try_log(&w),
         },
     });
+    // It can't watch here. Then no icon should say that it does.
+    if !keep::STOP.load(Relaxed) { unsafe { PostMessageW(WINDOW.load(Relaxed) as HWND, WM_CLOSE, 0, 0); } }
 }
 /// Only in the trial build, and only where it's told to: what it does, for the tests in the sandbox.
 #[cfg(feature = "try")]
@@ -219,7 +229,8 @@ unsafe fn put_icon(h: HWND, new: bool) {
     let mut n: NOTIFYICONDATAW = std::mem::zeroed();
     (n.cbSize, n.hWnd, n.uID, n.uFlags, n.uCallbackMessage, n.hIcon) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, WM_ICON, ICONS[paused as usize].load(Relaxed) as HICON);
     for (a, b) in n.szTip.iter_mut().zip(wide(if paused { "Shimatsu: paused" } else { "Shimatsu: watching installations" })) { *a = b; }
-    if Shell_NotifyIconW(if new { NIM_ADD } else { NIM_MODIFY }, &n) == 0 {
+    // It can be there already: Windows was slow and said no, or only the taskbar's size changed.
+    if Shell_NotifyIconW(if new { NIM_ADD } else { NIM_MODIFY }, &n) == 0 && (!new || Shell_NotifyIconW(NIM_MODIFY, &n) == 0) {
         // At sign-in the taskbar may not be there yet.
         if new { SetTimer(h, RETRY, 5000, None); }
         return;
@@ -279,6 +290,8 @@ unsafe fn menu(h: HWND, x: i32, y: i32) {
 }
 unsafe fn choose(h: HWND, c: usize) {
     match c {
+        // A double click, or Enter, can say it twice.
+        OPEN if OPENED.lock().is_ok_and(|mut o| { let again = o.is_some_and(|o| o.elapsed() < Duration::from_secs(2)); *o = Some(Instant::now()); again }) => {}
         OPEN => { if let Ok(e) = std::env::current_exe() { let _ = Command::new(e).spawn(); } }
         PAUSE => {
             let on = !keep::PAUSE.load(Relaxed);
@@ -310,7 +323,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_TELL => { tell(h); return 0; }
         WM_OFF => { stop(); keep::forget(); DestroyWindow(h); return 0; }
         // Windows shuts down or signs out, or Shimatsu is being updated.
-        WM_ENDSESSION => { if wp != 0 { stop(); } return 0; }
+        WM_ENDSESSION => { if wp != 0 { stop(); DestroyWindow(h); } return 0; }
         WM_DESTROY => { stop(); drop_icon(h); PostQuitMessage(0); return 0; }
         _ if m != 0 && m == TASKBAR.load(Relaxed) => { put_icon(h, true); return 0; }
         _ => {}

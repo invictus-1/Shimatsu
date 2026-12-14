@@ -149,3 +149,8 @@ fn no_handles_are_left() {
     println!("{a} then {b}");
     assert!(b < a + 60);
 }
+#[test]
+fn what_lies_where_setups_lie() {
+    for (p, yes) in [(r"c:\users\me\downloads\lantern.exe", true), (r"d:\downloads\lantern 2\start.exe", true), (r"c:\users\me\downloads\my project\tools\bin\texconv.exe", false), (r"c:\users\me\appdata\local\temp\is-abc.tmp\lantern.tmp", true), (r"c:\program files\lantern\lantern.exe", false)] { assert_eq!(unpacked(p), yes, "{p}"); }
+    for (p, yes) in [(r"c:\users\me\appdata\local\temp\a\debug\build\x\build-script-build.exe", true), (r"c:\me\target\release\my-setup.exe", true), (r"c:\users\me\downloads\lantern-setup.exe", false), (r"c:\users\me\downloads\release\setup.exe", false)] { assert_eq!(built(p), yes, "{p}"); }
+}

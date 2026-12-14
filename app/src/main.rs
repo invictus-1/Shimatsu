@@ -357,7 +357,7 @@ fn main() {
     let (what, path) = if let Some(p) = after("--watch") { (WATCH, p) } else if let Some(p) = after("--remove-link") { (LINK, p) } else if args.get(1).is_some_and(|a| a == tray::NOTED) { (NOTED, args.get(2).cloned().unwrap_or_default()) } else if args.iter().any(|a| a == "--settings") { (SETTINGS, String::new()) } else { (FRONT, String::new()) };
     if !demo && unsafe { pass_on(what, &path) } { return; }
     let ended = !demo && keep_log();
-    if !demo { tray::tell_trouble(); }
+    if !demo { tray::tell_trouble(); tray::revive(); }
     unsafe {
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
         let (rect, max) = load(&mut app);
@@ -383,6 +383,8 @@ fn main() {
         }).unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
         let h = CreateWindowExW(0, CLASS, w!("Shimatsu"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
         if h.is_null() { return; }
+        // Also when this window has administrator rights and the one who asks has none.
+        ChangeWindowMessageFilterEx(h, setup::WM_BUSY, MSGFLT_ALLOW, null_mut());
         let scale = GetDpiForWindow(h) as f32 / 96.0;
         if scale != app.cv.scale { app.cv.set_scale(scale); }
         let mut c: RECT = std::mem::zeroed();

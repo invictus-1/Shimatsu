@@ -6,7 +6,7 @@ fn p(file: &str, since: u64, wrote: u64) -> Process { Process { id: since as usi
 /// Runs through the seconds. `at(t)` says what there is. Gives back when it looked, and whether a setup was open then.
 fn play(w: &mut Waiter, secs: std::ops::Range<u64>, noted: &[&str], at: impl Fn(u64) -> Sight) -> Vec<(u64, bool)> {
     let mut out = vec![];
-    for t in secs { let s = at(t); let open = !s.running.is_empty() || s.works; if w.see(t, &s) == Do::Look { out.push((t, open)); w.looked(t, open, noted.iter().map(|s| s.to_string()).collect(), t); } }
+    for t in secs { let s = at(t); let open = !s.running.is_empty() || s.works; if w.see(t, &s) == Do::Look { out.push((t, open)); w.looked(t, open, noted.iter().map(|s| s.to_string()).collect()); } }
     out
 }
 /// Writes a little every second until `busy`, and is gone at `end`.
@@ -124,4 +124,135 @@ fn only_its_own_old_halves_go() {
     let left: Vec<&str> = all.into_iter().filter(|f| d.join(f).exists()).collect();
     std::fs::remove_dir_all(&d).unwrap();
     assert_eq!(left, ["17-4.txt", "mine.part", "17-.part", "17-4.part.txt"]);
+}
+
+// ---- strange sequences ----
+
+fn looks(w: &mut Waiter, secs: u64, noted: &[&str], at: impl Fn(u64) -> Sight) -> usize { play(w, 0..secs, noted, at).len() }
+/// A program that touches its entry every ten seconds (a counter, "last used").
+#[test]
+fn rings_all_the_time_still_get_a_look() {
+    assert!(looks(&mut Waiter::default(), 86_400, &[], |t| Sight { rang: t % 10 == 0, ..Sight::default() }) > 0, "a whole day, and it never looked");
+}
+/// On the battery for two days, one ring every three hours.
+#[test]
+fn rings_on_the_battery_still_get_a_look() {
+    assert!(looks(&mut Waiter::default(), 2 * 86_400, &["L"], |t| Sight { rang: t % 10_800 == 10, hold: true, ..Sight::default() }) > 0, "two days, and it never looked");
+}
+/// A program in Temp that comes and goes every minute, on the battery: the waiting begins anew each time.
+#[test]
+fn one_that_comes_and_goes_on_the_battery() {
+    let l = looks(&mut Waiter::default(), 2 * 86_400, &["L"], |t| Sight { rang: t == 10, hold: true, running: if t % 60 < 5 { vec![p("poll-setup.exe", t / 60 * 60 + 1, t)] } else { vec![] }, ..Sight::default() });
+    assert!(l > 0, "two days, and it never looked");
+}
+/// A big setup works for 40 minutes. A part it brings makes its entry after one minute, the setup itself at the end.
+#[test]
+fn a_long_setup_keeps_its_beginning() {
+    let mut w = Waiter::default();
+    let big = |t: u64| if t < 2400 { vec![p("big-setup.exe", 1, t)] } else { vec![] };
+    let mut told = vec![];
+    for t in 0..3000 {
+        let s = Sight { rang: t == 60 || t == 2395, running: big(t), ..Sight::default() };
+        let open = !s.running.is_empty();
+        if w.see(t, &s) == Do::Look { told.push((t, w.runs.iter().map(|r| r.since).min())); w.looked(t, open, vec!["part".into()]); }
+    }
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[1].1, Some(1), "the second look is told that the setup began at {:?}, so its first half hour is nobody's: {told:?}", told[1].1);
+}
+/// Anything at all, second by second.
+#[test]
+fn a_random_player() {
+    let mut x = 88172645463325252u64;
+    let mut r = move |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
+    let (mut never, mut most) = (0, 0);
+    for game in 0..60 {
+        let mut w = Waiter::default();
+        let (mut open, mut wrote, mut busy, mut hold, mut works, mut id) = (Vec::<Process>::new(), 0u64, 0u64, 0u64, 0u64, 10u64);
+        let (mut waits, mut since, mut n) = (None::<u64>, 0u64, 0);
+        let (ring, start) = (1 + r(400), 1 + r(2000));
+        for t in 1..20_000u64 {
+            let rang = r(ring * 4) == 0;
+            if r(start) == 0 { id += 1; open.push(p(&format!("s{}-setup.exe", id % 5), t, 0)); open.last_mut().unwrap().id = id as usize; }
+            if r(300) == 0 { open.pop(); }
+            if r(3) == 0 { wrote += 1; if let Some(o) = open.last_mut() { o.wrote = wrote; } }
+            if r(3000) == 0 { busy = t + r(400); } if r(3000) == 0 { hold = t + r(3000); } if r(3000) == 0 { works = t + r(600); }
+            if r(5000) == 0 { open.clear(); }
+            let s = Sight { rang, running: open.clone(), works: t < works, busy: t < busy, hold: t < hold };
+            if rang && waits.is_none() { waits = Some(t); since = 0; }
+            if t < busy || t < hold { since = 0; } else { since += 1; }
+            if w.see(t, &s) == Do::Look {
+                n += 1;
+                assert!(!s.busy, "never while the window is busy");
+                let noted = if r(2) == 0 { vec![format!("k{}", r(4))] } else { vec![] };
+                w.looked(t, !open.is_empty() || s.works, noted);
+                waits = None;
+            }
+            if w.phase == Phase::Quiet { assert!(w.runs.is_empty() && w.again.is_empty()); }
+            if let Some(a) = waits { if t - a > LONG + 60 && since > LONG + 60 { never += 1; eprintln!("game {game}: rang at {a}, not looked at by {t}; ring every ~{}, {} open", ring * 4, open.len()); break; } }
+        }
+        most = most.max(n);
+    }
+    eprintln!("most looks in 20000 s: {most}");
+    assert_eq!(never, 0);
+}
+
+/// The real loop, with a made-up helper and its own folder. Reads Windows' list and the journal, changes nothing.
+/// Alone, please: `cargo test --offline --lib real_ -- --ignored --test-threads 1 --nocapture`
+fn real(helper: impl Fn(&str, &str) -> Option<String> + Sync, secs: u64, during: impl Fn()) -> (Vec<(f32, String)>, f32) {
+    let d = std::env::temp_dir().join("shimatsu-real");
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    unsafe { std::env::set_var("LOCALAPPDATA", &d); }
+    STOP.store(false, Relaxed); PAUSE.store(false, Relaxed);
+    // This test lies in a Temp folder and would count as a setup itself.
+    std::thread::sleep(Duration::from_millis(1500));
+    let (from, log) = (Instant::now(), Mutex::new(vec![]));
+    let mut took = 0.0;
+    std::thread::scope(|s| {
+        let t = s.spawn(|| run(&Hands { help: &|a, b| { log.lock().unwrap().push((from.elapsed().as_secs_f32(), format!("help {a}"))); helper(a, b) }, busy: &|| false,
+            say: &|x| log.lock().unwrap().push((from.elapsed().as_secs_f32(), match x { Said::Failed => "FAILED".into(), Said::Noted(n) => format!("noted {}", n.len()), Said::Words(w) => w })) }));
+        during();
+        std::thread::sleep(Duration::from_secs(secs));
+        let e = Instant::now();
+        STOP.store(true, Relaxed); call();
+        t.join().unwrap();
+        took = e.elapsed().as_secs_f32();
+    });
+    (log.into_inner().unwrap(), took)
+}
+fn made_up(list: Vec<(String, String)>) -> Option<String> { Books::default().with(list, vec![]).save().ok()?; Some(DONE.into()) }
+#[test] #[ignore]
+fn real_a_list_that_never_matches_isnt_looked_at_for_ever() {
+    let w = World::here().unwrap();
+    // As it comes back from the books when one entry's name has a tab or a line break in it.
+    let (l, took) = real(|_, _| { let mut m = marks(&programs(&w)); m.push((r"\REGISTRY\X\Uninstall\Lan".to_string() + "\ttern", "1.0".into())); m.remove(0); made_up(m) }, 100, || {});
+    for p in setups(windows_now() - 110 * SECOND) { eprintln!("a setup, it thinks: {}", p.file); }
+    for x in &l { eprintln!("{:6.1} {}", x.0, x.1); }
+    eprintln!("stopped in {took}");
+    assert!(l.iter().filter(|x| x.1 == "help look").count() <= 2);
+}
+#[test] #[ignore]
+fn real_quiet_stays_quiet_and_pause_works() {
+    let w = World::here().unwrap();
+    let n = || { let l = made_up(marks(&programs(&w))); std::thread::sleep(Duration::from_secs(1)); l };
+    let (l, took) = real(|_, _| n(), 22, || {
+        std::thread::sleep(Duration::from_secs(4));
+        for _ in 0..50 { PAUSE.store(true, Relaxed); call(); PAUSE.store(false, Relaxed); call(); std::thread::sleep(Duration::from_millis(7)); }
+        PAUSE.store(true, Relaxed); call();
+        std::thread::sleep(Duration::from_secs(5));
+        PAUSE.store(false, Relaxed); call();
+    });
+    for x in &l { eprintln!("{:6.1} {}", x.0, x.1); }
+    eprintln!("stopped in {took}");
+    assert!(took < 4.0 && l.iter().filter(|x| x.1 == "help look").count() == 0 && l.last().unwrap().1 == "going on");
+}
+/// Windows shuts down while the third try runs: that is no failure, and what it waited for must still be on disk.
+#[test] #[ignore]
+fn real_stopped_while_the_helper_works() {
+    let first = std::sync::atomic::AtomicUsize::new(0);
+    let hang = std::env::var("SystemRoot").unwrap() + r"\System32\ping.exe";
+    let (l, took) = real(|_, told| { first.fetch_add(1, Relaxed); ask(std::path::Path::new(&hang), &["-n", "60", "127.0.0.1"], &told.repeat(1)) }, 3, || {});
+    for x in &l { eprintln!("{:6.1} {}", x.0, x.1); }
+    eprintln!("stopped in {took}");
+    assert!(took < 1.5);
 }
