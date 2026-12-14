@@ -46,7 +46,7 @@ impl Books {
     pub fn marks() -> Option<Vec<(String, String)>> { Books::load().map(|b| b.programs) }
     /// As it was, with these programs and tasks: when another setup began while looking, its first traces must stay new.
     pub fn with(self, programs: Vec<(String, String)>, tasks: Vec<String>) -> Books { Books { programs, tasks, ..self } }
-    fn from(b: &[u8]) -> Option<Books> {
+    pub(super) fn from(b: &[u8]) -> Option<Books> {
         let u = |i: usize| b.get(i..i.checked_add(8)?).map(|b| u64::from_le_bytes(b.try_into().unwrap()));
         let end = b.len().checked_sub(8)?;
         if b.get(..8)? != HEAD || u(end)? != photo::fnv(&b[..end]) { return None; }
@@ -61,7 +61,7 @@ impl Books {
         r.keys.shrink_to_fit();
         Some(r)
     }
-    fn bytes(&self) -> Vec<u8> {
+    pub(super) fn bytes(&self) -> Vec<u8> {
         let mut text: String = self.programs.iter().map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v))).collect();
         for t in &self.tasks { text += &format!("\t{}\n", esc(t)); }
         let mut b = Vec::with_capacity(self.size() * 8 + text.len() + 48);

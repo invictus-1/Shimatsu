@@ -18,6 +18,7 @@ pub type Photo = HashMap<(What, String), (String, u64)>;
 
 /// Where files are looked for: the folder, and how deep (0 = only what lies directly in it).
 pub fn places() -> Vec<(PathBuf, usize)> {
+    #[cfg(test)] if let Some(p) = super::stage::places() { return p; }
     let env = |n: &str| std::env::var_os(n).map(PathBuf::from);
     let all = usize::MAX;
     let mut v = vec![];

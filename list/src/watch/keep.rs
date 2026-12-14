@@ -45,7 +45,7 @@ const GIVE_UP: u64 = 12 * 3600;
 
 /// Decides when to look. Times in seconds, from any start.
 #[derive(Default)]
-pub struct Waiter { pub phase: Phase, pub runs: Vec<Process>, pub again: Vec<String>, last: (u64, usize) }
+pub struct Waiter { pub phase: Phase, pub runs: Vec<Process>, pub again: Vec<String>, last: (u64, usize), busy: Option<u64> }
 impl Waiter {
     pub fn see(&mut self, t: u64, s: &Sight) -> Do {
         if s.rang { self.phase = match self.phase { Phase::Coming { rang, due, .. } => Phase::Coming { rang, moved: t, due }, _ => Phase::Coming { rang: t, moved: t, due: 0 } }; }
@@ -59,10 +59,10 @@ impl Waiter {
             Phase::Quiet => Do::Sleep,
             Phase::Coming { rang, moved, due } => {
                 if moves { *moved = t; }
-                // The window works itself: all waiting begins anew after that.
-                if s.busy { (*rang, *due) = (t, 0); return Do::Sleep; }
+                // The window works itself. After that it has to be calm for a moment, too, but the waiting doesn't begin anew.
+                if s.busy { self.busy = Some(t); return Do::Sleep; }
                 let (still, long) = (t - *moved, t - *rang);
-                if long < LONG && still < if there { STILL } else { CALM } { return Do::Sleep; }
+                if (long < LONG || self.busy.is_some_and(|b| t - b < CALM)) && still < if there { STILL } else { CALM } { return Do::Sleep; }
                 if *due == 0 { *due = t; }
                 if s.hold && t - *due < HOLD { Do::Sleep } else { Do::Look }
             }

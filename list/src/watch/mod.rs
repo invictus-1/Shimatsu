@@ -11,6 +11,18 @@ pub mod keep;
 pub mod photo;
 pub mod rules;
 pub mod trace;
+#[cfg(test)]
+#[path = "stage_tests.rs"]
+pub(crate) mod stage;
+#[cfg(test)]
+#[path = "weeks_tests.rs"]
+mod weeks;
+#[cfg(test)]
+#[path = "garbage_tests.rs"]
+mod garbage;
+#[cfg(test)]
+#[path = "minimal_tests.rs"]
+mod minimal;
 
 pub use photo::{Photo, What};
 pub use trace::Seen;
@@ -237,7 +249,10 @@ fn program_keys(entries: &[Entry], known: bool) -> Vec<String> {
 // ---- watching, start to end ----
 
 pub struct Watching { before: Photo, sid: String, pub setup: String, pub start: u64 }
-pub fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+pub fn now() -> u64 {
+    #[cfg(test)] if let Some(t) = stage::now() { return t; }
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
 impl Watching {
     /// Takes the photo before. Call it before the setup starts, after the reporting did.
     pub fn begin(sid: &str, setup: &str) -> Watching { Watching { before: photo::take(sid), sid: sid.into(), setup: setup.into(), start: now() } }

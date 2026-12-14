@@ -249,6 +249,7 @@ impl Scan {
 
 /// Every scheduled task this account may see, with what it starts.
 pub fn tasks() -> Vec<(String, String)> {
+    #[cfg(test)] if let Some(t) = crate::watch::stage::tasks() { return t; }
     use windows::{core::{Interface, BSTR}, Win32::System::{Com::*, TaskScheduler::*, Variant::*}};
     let _com = Com::new();
     let num = |i: i32| { let mut v = VARIANT::default(); unsafe { let a = &mut *v.Anonymous.Anonymous; a.vt = VT_I4; a.Anonymous.lVal = i; } v };

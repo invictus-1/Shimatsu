@@ -172,7 +172,10 @@ fn seconds(windows: u64) -> u64 { (windows / SECOND).saturating_sub(11_644_473_6
 /// Shimatsu itself isn't noted: only its own uninstaller knows how to take it away.
 fn ours(p: &Program) -> bool { p.keys.iter().any(|k| show(k).to_lowercase().ends_with(r"\currentversion\uninstall\shimatsu")) }
 /// When its entry in Windows' list was last written.
-fn entry_time(p: &Program) -> Option<u64> { p.keys.iter().filter_map(|k| shimatsu_core::reg::Key::open(None, k, shimatsu_core::reg::Rights { admin: false }, false).ok()?.written().ok()).min() }
+fn entry_time(p: &Program) -> Option<u64> {
+    #[cfg(test)] if let Some(t) = super::stage::entry_time(p) { return t; }
+    p.keys.iter().filter_map(|k| shimatsu_core::reg::Key::open(None, k, shimatsu_core::reg::Rights { admin: false }, false).ok()?.written().ok()).min()
+}
 
 /// The lists for the programs that are new or have a new version. `known`: the lists there are already.
 /// Also says how many new files couldn't be found by their number: gone again, or only administrators may ask.
@@ -233,13 +236,14 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     // Something else that looks like a setup may have run for hours before. If its own setup is known, only what came after that start is new.
     let began = |p: &Program| its_setups(p, setups).iter().map(|s| s.since).min().map(|t| t.saturating_sub(60 * SECOND));
     let since = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; began(p).is_none_or(|t| std::fs::metadata(h).is_ok_and(|m| m.creation_time() >= t)) };
-    // Right on a drive, or anywhere else people make folders themselves, one called "Tools" can be theirs and have things in
-    // it already. Without its own setup, such a folder has to be about as new as the entry.
-    let gathers = |h: &str| !who::good(&who::product(h.rsplit('\\').next().unwrap_or(""))) && (h.contains(r"\temp\") || !roots.iter().any(|r| r.contains('\\') && !(r[1..].starts_with(r":\users\") && r.matches('\\').count() == 2) && !rules::personal(&format!(r"{r}\x")) && h.starts_with(&format!(r"{r}\"))));
+    // Right on a drive, or anywhere else people make folders themselves, one called "Tools", or nothing like the program, can be
+    // theirs and have things in it already. Without its own setup, such a folder has to be about as new as the entry.
+    let gathers = |p: &Program, h: &str| { let name = h.rsplit('\\').next().unwrap_or(""); !who::good(&who::product(name)) || !Who::light(p).named(name) };
+    let outside = |h: &str| (h.contains(r"\temp\") || !roots.iter().any(|r| r.contains('\\') && !(r[1..].starts_with(r":\users\") && r.matches('\\').count() == 2) && !rules::personal(&format!(r"{r}\x")) && h.starts_with(&format!(r"{r}\"))));
     let entered = |p: &Program| new.iter().filter(|n| n.what == What::Key && p.keys.iter().any(|k| show(k).eq_ignore_ascii_case(&n.path))).map(|n| n.when).min().or_else(|| entry_time(p));
-    let filled = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; gathers(h) && began(p).is_none() && setups.len() != 1 && entered(p).is_some_and(|e| std::fs::metadata(h).is_ok_and(|m| m.creation_time() + 600 * SECOND < e)) };
+    let filled = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; outside(h) && gathers(p, h) && began(p).is_none() && setups.len() != 1 && entered(p).is_some_and(|e| std::fs::metadata(h).is_ok_and(|m| m.creation_time() + 600 * SECOND < e)) };
     let mut walk: Vec<String> = vec![];
-    let programs: Vec<Came> = came.iter().zip(&base).map(|(p, base)| {
+    let mut programs: Vec<Came> = came.iter().zip(&base).map(|(p, base)| {
         let all: Vec<&Program> = [*p].into_iter().chain(packed_in.iter().filter(|(k, _)| *k == p.keys).map(|x| x.1)).collect();
         let keys: Vec<String> = all.iter().flat_map(|p| &p.keys).map(|k| show(k).to_lowercase()).collect();
         let who = Who::light(p);
@@ -266,6 +270,14 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         homes.dedup();
         Came::new(who, keys, homes)
     }).collect();
+    // Another installed program that lives deeper inside one of these folders: what's there, and what starts it, is that one's,
+    // also when it didn't change itself. It only takes part in the sharing, it gets no list.
+    for o in list {
+        let Some(h) = own_home(o) else { continue };
+        let holds = programs.iter().enumerate().flat_map(|(n, c)| c.homes.iter().map(move |q| (q.len(), n))).filter(|&(len, n)| programs[n].homes.iter().any(|q| q.len() == len && h.strip_prefix(q.as_str()).is_some_and(|r| r.starts_with('\\')))).max();
+        let Some((_, n)) = holds else { continue };
+        if came.get(n).is_none_or(|p| p.keys != o.keys && own_home(p).as_ref() != Some(&h)) && !programs.iter().any(|c| c.homes.contains(&h)) { programs.push(Came { homes: vec![h], ..Came::default() }); }
+    }
     // The journal may have forgotten some of what's in its folder. The folder is new, so all in it is.
     let mut older: HashSet<String> = HashSet::new();
     walk.sort();
@@ -348,6 +360,7 @@ fn others_parts(things: &[Thing]) -> Vec<Thing> {
     }
     out
 }
+fn own_home(p: &Program) -> Option<String> { p.home.as_ref().map(|h| show(h).trim_end_matches('\\').to_lowercase()) }
 /// Where programs put their folders, in small letters.
 fn places() -> Vec<String> {
     let mut v: Vec<String> = photo::places().iter().map(|p| p.0.to_string_lossy().trim_end_matches('\\').to_lowercase()).filter(|r| !r.ends_with(r"\system32") && !r.ends_with(r"\syswow64") && !r.ends_with(r"\windows")).collect();

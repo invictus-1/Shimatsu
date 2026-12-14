@@ -33,6 +33,7 @@ pub fn place(s: &str) -> String {
 }
 /// Where a shortcut leads. Only what's written in it: nothing is searched for, no network is asked.
 pub fn leads(link: &str) -> Option<String> {
+    #[cfg(test)] if let Some(t) = crate::watch::stage::leads(link) { return t; }
     unsafe {
         let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         l.cast::<IPersistFile>().ok()?.Load(PCWSTR(HSTRING::from(link).as_ptr()), STGM_READ).ok()?;

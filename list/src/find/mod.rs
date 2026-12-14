@@ -84,6 +84,10 @@ enum Proof {
 }
 
 const READ: Rights = Rights { admin: false };
+#[cfg(not(test))]
+fn shown(p: &std::path::Path) -> String { p.to_string_lossy().into_owned() }
+#[cfg(test)]
+fn shown(p: &std::path::Path) -> String { watch::stage::shown(&p.to_string_lossy()) }
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 pub fn day(d: crate::Day) -> String { format!("{} {} {}", d.2, MONTHS[(d.1 as usize).clamp(1, 12) - 1], d.0) }
 pub fn bytes(n: u64) -> String {
@@ -173,7 +177,7 @@ impl<'a> Out<'a> {
         let path = std::path::PathBuf::from(show(p));
         if e.what == watch::What::File {
             return Some(match watch::photo::mark_of(&path) { Some(m) if m == e.mark => (Sure::Certain, format!("{made}, and it hasn't changed since."), 0), _ => {
-                let yours = !own && !matches!(look::cat(&path.to_string_lossy(), false), Cat::Program | Cat::Cache | Cat::Logs);
+                let yours = !own && !matches!(look::cat(&shown(&path), false), Cat::Program | Cat::Cache | Cat::Logs);
                 (Sure::Certain, format!("{made}. It has changed since{}", if yours { ", perhaps by you, so it isn't ticked." } else { "." }), if yours { 2 } else { 1 })
             } });
         }
@@ -596,7 +600,6 @@ impl<'a> Out<'a> {
     /// Only the outermost of each: a folder with everything in it, a key with all it holds.
     fn rest(&mut self, r: &Record, s: &Scan) {
         let mine: HashSet<String> = r.entries.iter().filter(|e| e.new && e.sure == Sure::Certain).map(|e| match e.what { watch::What::Task => format!("task:{}", e.path.to_lowercase()), _ => e.path.to_lowercase() }).collect();
-        let tasks: HashSet<String> = s.tasks.iter().map(|t| t.0.to_lowercase()).collect();
         for e in r.entries.iter().filter(|e| e.new && e.sure == Sure::Certain) {
             let low = e.path.to_lowercase();
             // Windows keeps these for itself, even if the setup caused them.
@@ -620,6 +623,8 @@ impl<'a> Out<'a> {
                         self.folder(p, spot, &place, Proof::Own(String::new()), &l, None);
                         continue;
                     }
+                    // A shortcut that leads to another program by now, or did from the start.
+                    if low.ends_with(".lnk") && { let _com = crate::store::Com::new(); crate::used::leads(&e.path) }.is_some_and(|t| matches!(self.whose(&shimatsu_core::here::expand(&t).to_uppercase()), Some(Err(_)))) { continue; }
                     let n = |c: Cat| l.count[c as usize] > 0;
                     let low = e.path.to_lowercase();
                     let (kind, what) = if low.contains(r"\microsoft\windows\recent\") { (Kind::Notes, "Windows' list of what it opened lately".to_string()) }
@@ -636,13 +641,17 @@ impl<'a> Out<'a> {
                     continue;
                 }
                 watch::What::Task => {
-                    if !tasks.contains(&low) { continue; }
+                    // Another program gave its own the same name since.
+                    let Some(t) = s.tasks.iter().find(|t| t.0.to_lowercase() == low) else { continue };
+                    if matches!(self.whose(&t.1), Some(Err(_))) || !self.ours(&t.1) && e.mark != watch::photo::fnv(t.1.as_bytes()) { continue; }
                     (Thing::Task(e.path.clone()), Kind::Background, format!("A scheduled task called {}", e.path.trim_start_matches('\\')))
                 }
                 watch::What::Key => {
                     let k = w(&e.path);
                     if Key::open(None, &k, READ, false).is_err() { continue; }
-                    if let Some(n) = service_entry(&e.path) { (Thing::Service(n.clone()), Kind::Background, format!("A Windows service called {n}")) }
+                    if let Some(n) = service_entry(&e.path) {
+                        if s.services.iter().any(|v| v.0.eq_ignore_ascii_case(&n) && matches!(self.whose(&v.1), Some(Err(_)))) { continue; }
+                        (Thing::Service(n.clone()), Kind::Background, format!("A Windows service called {n}")) }
                     else if low.contains(r"\currentversion\uninstall\") { (Thing::Key(k), Kind::Program, "Its entry in Windows' list of programs".into()) }
                     // Another program wrote itself in there since.
                     else if matches!(self.whose(&key_text(&k).0), Some(Err(_))) { continue; }
@@ -651,7 +660,8 @@ impl<'a> Out<'a> {
                 watch::What::Value => {
                     let Some((k, n)) = e.path.split_once('|') else { continue };
                     let (k, n) = (w(k), w(n));
-                    if !Key::open(None, &k, READ, false).ok().and_then(|k| k.values().ok()).is_some_and(|v| v.iter().any(|v| up(&v.name) == up(&n))) { continue; }
+                    let Some(v) = Key::open(None, &k, READ, false).ok().and_then(|k| k.values().ok()).and_then(|v| v.into_iter().find(|v| up(&v.name) == up(&n))) else { continue };
+                    if matches!(v.kind, 1 | 2 | 7) && matches!(self.whose(&shimatsu_core::here::expand(&String::from_utf16_lossy(&shimatsu_core::reg::u16s(&v.data)).replace('\0', "|")).to_uppercase()), Some(Err(_))) { continue; }
                     let what = if low.contains(r"\currentversion\run") { (Kind::Background, format!("Starts {} when you sign in", show(&n))) } else { (Kind::Settings, "A setting in the registry".to_string()) };
                     (Thing::Value(k, n), what.0, what.1)
                 }
@@ -664,6 +674,7 @@ impl<'a> Out<'a> {
         let u = up(p);
         let place = parent(p).ok().and_then(|(d, _)| parent(d).ok().map(|(_, n)| show(n))).unwrap_or_default();
         let env = |n: &str| std::env::var(n).ok().map(|v| up(&w(&v)));
+        #[cfg(test)] let env = |n: &str| watch::stage::env(n).unwrap_or_else(|| env(n));
         if self.t.personal.iter().any(|x| within(&u, x)) { return (Spot::Personal, place); }
         if env("TEMP").is_some_and(|t| within(&u, &t)) { return (Spot::Temp, place); }
         if ["APPDATA", "LOCALAPPDATA"].iter().filter_map(|n| env(n)).any(|a| within(&u, &a)) || env("USERPROFILE").is_some_and(|h| within(&u, &join(&h, &w("APPDATA")))) { return (Spot::AppData, place); }

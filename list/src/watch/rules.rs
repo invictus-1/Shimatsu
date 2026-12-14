@@ -112,6 +112,7 @@ struct Mind<'a> {
 
 /// Sorts out what came. `places`: the folders programs go to, in small letters.
 pub fn share(things: &[Thing], came: &[Came], places: &[String]) -> Vec<Says> {
+    #[cfg(test)] let (things, came, places) = &super::stage::as_if(things, came, places);
     // Two that name the same folder as theirs: nobody can say whose the things in it are.
     let mut homes: HashMap<&String, usize> = HashMap::new();
     for h in came.iter().flat_map(|c| &c.homes) { *homes.entry(h).or_default() += 1; }
@@ -394,6 +395,7 @@ const HOME: &str = "in its own folder";
 fn parent_key(p: &str) -> &str { p.split('|').next().unwrap_or("") }
 /// Where people keep their own things. Nothing there is ever certain by its name.
 pub(super) fn personal(p: &str) -> bool {
+    #[cfg(test)] let p = &super::stage::shown(p);
     let s: Vec<&str> = p.splitn(5, '\\').collect();
     s.len() >= 4 && s[1] == "users" && ["documents", "desktop", "saved games", "downloads", "pictures", "music", "videos"].contains(&s[3])
 }

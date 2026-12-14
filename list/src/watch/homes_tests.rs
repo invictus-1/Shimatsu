@@ -33,8 +33,7 @@ fn sure(r: &Record, end: &str) -> Option<Sure> { r.entries.iter().find(|e| e.pat
 fn says(p: &Program, rec: Option<&Record>, scan: &Scan, what: &Path) -> Option<(bool, String)> {
     let me = std::env::var("USERPROFILE").unwrap();
     let t = World::usual(&me[..2], me.rsplit('\\').next().unwrap(), "S-1-5-21-1-2-3-1001");
-    let mut who = Who::light(p);
-    who.keys.clear(); // its own uninstaller ran
+    let who = Who::light(p);
     find::find_with(&who, &[], scan, &t, rec).into_iter().find(|f| matches!(&f.thing, find::Thing::Path(q) if show(q).eq_ignore_ascii_case(&what.to_string_lossy()))).map(|f| (f.ticked, f.says))
 }
 fn once(before: Books, log: &Log, p: &Program, told: Told, known: &[Record]) -> Record { records(&before, &[], log, std::slice::from_ref(p), &told, known).0.remove(0) }
