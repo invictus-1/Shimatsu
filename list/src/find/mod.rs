@@ -119,7 +119,7 @@ struct Out<'a> {
 }
 
 /// The day of a moment counted in seconds since 1970.
-fn day_of(secs: u64) -> String { crate::classic::day((secs + 11_644_473_600) * 10_000_000).map_or_else(String::new, day) }
+fn day_of(secs: u64) -> String { crate::classic::day(secs.saturating_add(11_644_473_600).saturating_mul(10_000_000)).map_or_else(String::new, day) }
 
 /// The key a service lives in, by its name.
 fn service_entry(path: &str) -> Option<String> {
@@ -148,14 +148,16 @@ impl<'a> Out<'a> {
         let rec = self.rec?;
         let e = self.watched(thing)?;
         if !e.new || !matches!(e.sure, Sure::Certain | Sure::Probably) { return None; }
-        let day = day_of(rec.start);
+        // A clock that was wrong gives no day.
+        let day = Some(day_of(rec.start)).filter(|d| !d.is_empty()).unwrap_or("a day the clock didn't know".into());
         if self.several { return Some((Sure::Probably, format!("It came with its setup on {day}, which also brought another program that's still installed."), 0)); }
-        if e.sure == Sure::Probably { return Some((Sure::Probably, format!("It came while its setup ran on {day}, but other programs were busy then too."), 0)); }
+        if e.sure == Sure::Probably { return Some((Sure::Probably, match rec.auto { watch::Auto::No => format!("It came while its setup ran on {day}, but other programs were busy then too."), _ => format!("It came around the time of its setup on {day}{}, but nothing proves that it's the program's.", if rec.joined { " or of a later update" } else { "" }) }, 0)); }
         // Automatic watching knows when it came and what it belongs to, not who made it.
         let made = match rec.auto {
+            watch::Auto::No if rec.joined => format!("Shimatsu saw it come with its setup on {day} or with a later update"),
             watch::Auto::No => format!("Shimatsu watched its setup make it on {day}"),
             watch::Auto::Seen if rec.joined => format!("Shimatsu noticed it come with its setup on {day} or with a later update"),
-            watch::Auto::Seen => format!("Shimatsu noticed it come with its setup on {day}"),
+            watch::Auto::Seen => format!("Shimatsu noticed it come with its setup or an update on {day}"),
             watch::Auto::Later => format!("Shimatsu noticed afterwards that it came with its setup, around {day}"),
         };
         if let Thing::Key(k) = thing {
@@ -189,9 +191,10 @@ impl<'a> Out<'a> {
                 if m.file_type().is_symlink() { continue; }
                 let fp = d.join(f.file_name());
                 if m.is_dir() { todo.push(fp); continue; }
-                let was = self.idx.get(&fp.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase()).map(|&i| &rec.entries[i]);
+                // "Not sure" in the list is no better than not in it.
+                let was = self.idx.get(&fp.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase()).map(|&i| &rec.entries[i]).filter(|w| w.new && w.sure == Sure::Certain);
                 match was {
-                    Some(w) if w.new && w.mark == watch::photo::file_mark(&m) => {}
+                    Some(w) if w.mark == watch::photo::file_mark(&m) => {}
                     _ => {
                         if was.is_some() { changed += 1 } else { came += 1 }
                         // Settings, caches and logs a program writes as it runs are its own; anything else could be yours.
@@ -215,10 +218,11 @@ impl<'a> Out<'a> {
     fn came(&self, k: &[u16], depth: usize) -> u64 {
         let Ok(key) = Key::open(None, k, READ, false) else { return 0 };
         let (at, mut n) = (show(k).to_lowercase(), 0);
-        for v in key.values().unwrap_or_default() { n += !self.idx.contains_key(&format!("{at}|{}", show(&v.name).to_lowercase())) as u64; }
+        let known = |k: &str| self.idx.get(k).is_some_and(|&i| self.rec.is_some_and(|r| r.entries[i].sure == Sure::Certain));
+        for v in key.values().unwrap_or_default() { n += !known(&format!("{at}|{}", show(&v.name).to_lowercase())) as u64; }
         for c in key.children().unwrap_or_default() {
             let c = join(k, &c);
-            if !self.idx.contains_key(&show(&c).to_lowercase()) { n += 1; } else if depth < 8 { n += self.came(&c, depth + 1); }
+            if !known(&show(&c).to_lowercase()) { n += 1; } else if depth < 8 { n += self.came(&c, depth + 1); }
         }
         n
     }
@@ -253,6 +257,8 @@ impl<'a> Out<'a> {
         let (proof, extra) = match (&note, proof) {
             (Some((Sure::Certain, s, _)), Proof::Own(o)) if o.is_empty() => (Proof::Own(s.clone()), String::new()),
             (Some((Sure::Certain, s, _)), p @ (Proof::Home | Proof::Points | Proof::Own(_) | Proof::Exe(_))) => (p, format!(" {s}")),
+            // Automatic watching didn't see who made it. Something that starts another program stays that.
+            (Some((Sure::Certain, _, _)), p @ Proof::Hints { .. }) if self.rec.is_some_and(|r| r.auto != watch::Auto::No) && !matches!(thing, Thing::Path(_) | Thing::Key(_)) => (p, String::new()),
             (Some((Sure::Certain, s, _)), _) => (Proof::Own(s.clone()), String::new()),
             (Some((_, s, _)), p @ (Proof::Hints { .. } | Proof::Name)) => (p, format!(" {s}")),
             (_, p) => (p, String::new()),
@@ -294,7 +300,8 @@ impl<'a> Out<'a> {
             _ => {}
         }
         // Seen made by its setup: another program's name being the same proves nothing against that.
-        let saw = note.as_ref().is_some_and(|n| n.0 == Sure::Certain);
+        // Automatic watching didn't see who made it: often its name was the proof, and that fits both.
+        let saw = note.as_ref().is_some_and(|n| n.0 == Sure::Certain) && self.rec.is_some_and(|r| r.auto == watch::Auto::No);
         if let Some(r) = rival.filter(|_| !saw) { group = Group::Shared; ticked = false; why = format!("{} is called the same and is still installed, so it can't be ticked.", r.name); }
         let says = format!("{}. {what}. {why}", kind.words());
         self.v.push(Found { thing, kind, group, ticked, bytes: size.0, files: size.1, says });
@@ -303,7 +310,8 @@ impl<'a> Out<'a> {
     /// A folder: what kind it is follows from what's inside.
     fn folder(&mut self, path: Name, spot: Spot, place: &str, proof: Proof, l: &Look, rival: Option<&Who>) {
         // Files that only look like yours, but came with the setup and haven't changed since, aren't yours.
-        let came = self.since(&Thing::Path(path.clone())).is_some_and(|n| n.0 == Sure::Certain && n.2 == 0);
+        // Automatic watching may have looked hours later, when yours were there already.
+        let came = self.rec.is_some_and(|r| r.auto == watch::Auto::No) && self.since(&Thing::Path(path.clone())).is_some_and(|n| n.0 == Sure::Certain && n.2 == 0);
         let n = |c: Cat| match c { Cat::Personal if came => 0, Cat::Other if came => l.count[Cat::Other as usize] + l.count[Cat::Personal as usize], c => l.count[c as usize] };
         let made = l.made.map(|d| format!(" was made on {}", day(d))).unwrap_or_default();
         let mut parts = vec![];
@@ -558,6 +566,9 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
     }
     if let Some(r) = rec { o.rest(r, s); }
     let mut v = o.v;
+    // The list's program isn't there under its entry any more: removed, or it went on under another one. Then what the list
+    // names may be somebody else's by now.
+    if who.keys.is_empty() && rec.is_some_and(|r| !r.keys.is_empty()) { for f in &mut v { f.ticked = false; if f.group == Group::Certain { f.group = Group::Probably; } } }
     v.sort_by(|a, b| (a.kind, a.group, &a.thing).cmp(&(b.kind, b.group, &b.thing)));
     v
 }
@@ -657,3 +668,7 @@ impl<'a> Out<'a> {
         (Spot::Programs, place)
     }
 }
+
+#[cfg(test)]
+#[path = "lists_tests.rs"]
+mod lists_tests;

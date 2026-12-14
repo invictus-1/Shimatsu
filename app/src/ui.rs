@@ -1842,9 +1842,11 @@ impl App {
             let cols = self.cols(x0, w, &[26.0, 240.0, -1.0, 140.0]);
             let rh = self.p(46.0);
             self.sep(list.x, y, list.w);
-            for (i, rec) in self.records.clone().iter().enumerate() {
+            // Only what a line says is copied: a list can hold a hundred thousand things.
+            for i in 0..self.records.len() {
                 let r = R::new(list.x, y, list.w, rh);
                 if r.bottom() < body.y || r.y > body.bottom() { y += rh; continue; }
+                let rec = { let a = &self.records[i]; shimatsu_list::watch::Record { entries: vec![], adds: String::new(), keys: vec![], busy: vec![], setup: a.setup.clone(), name: a.name.clone(), traced: a.traced, auto: a.auto, joined: a.joined, start: a.start, ..Default::default() } };
                 if self.hot(Act::ShowRecord(i)) { self.cv.fill(r, t.raised); }
                 self.hit(r, Act::ShowRecord(i));
                 let name = rec.setup_name();
@@ -1853,11 +1855,11 @@ impl App {
                 self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &name);
                 use shimatsu_list::watch::Auto;
                 let how = match rec.auto { Auto::Seen => "Noticed by itself", Auto::Later => "Came while Shimatsu wasn't watching", Auto::No if rec.traced => "Windows reported who did what", Auto::No => "Compared before and after" };
-                let n = rec.certain();
+                let n = self.records[i].certain();
                 let said = format!("{} {} noted{}. {how}.", commas(n), if n == 1 { "thing" } else { "things" }, if rec.joined { ", with later updates" } else { "" });
                 let said = self.cv.short(F::Body, &said, cols[2].1);
                 self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &said);
-                let d = shimatsu_list::classic::day((rec.start + 11_644_473_600) * 10_000_000).map(day_long).unwrap_or_default();
+                let d = shimatsu_list::classic::day(rec.start.saturating_add(11_644_473_600).saturating_mul(10_000_000)).map(day_long).unwrap_or_default();
                 self.cv.text_r(F::Body, R::new(cols[3].0, y, cols[3].1, rh), t.muted, &d);
                 y += rh;
                 self.sep(list.x, y - self.p(1.0), list.w);
@@ -1905,8 +1907,13 @@ impl App {
 
     /// What a watched setup did.
     fn watch_result(&mut self, main: R) {
+        // Taken out while it's drawn, not copied: a list can be long.
+        let Some(wd) = self.watched.take() else { return };
+        self.result_of(main, &wd);
+        self.watched = Some(wd);
+    }
+    fn result_of(&mut self, main: R, wd: &live::Watched) {
         let t = self.t();
-        let Some(wd) = self.watched.clone() else { return };
         let (list, pane) = self.pane(main);
         let name = wd.program.as_ref().map_or_else(|| wd.rec.setup_name(), |p| p.name.clone());
         let auto = wd.rec.auto != shimatsu_list::watch::Auto::No;
@@ -1946,12 +1953,14 @@ impl App {
         for (who, n) in wd.rec.busy.iter().take(2) { y += self.note(x0, y, w, ic::CHECK, t.ok, &format!("{who} was busy at the same time. Its {n} {} in this list.", if *n == 1 { "change isn't" } else { "changes aren't" }), F::Body) + self.p(8.0); }
         let changed = wd.rec.entries.iter().filter(|e| !e.new && e.sure == shimatsu_list::watch::Sure::Changed).count();
         if changed > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("It also changed {changed} {} that were there before. Those are never counted as its own.", if changed == 1 { "thing" } else { "things" }), F::Body) + self.p(8.0); }
-        if wd.rec.lost > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("Windows lost {} of its reports, so something may be missing.", wd.rec.lost), F::Body); }
+        if wd.rec.lost > 0 && auto { y += self.note(x0, y, w, ic::DASH, t.muted, "Windows had forgotten some changes already, so something may be missing.", F::Body); }
+        else if wd.rec.lost > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("Windows lost {} of its reports, so something may be missing.", wd.rec.lost), F::Body); }
         self.ends(y, body.bottom());
         self.cv.unclip(old);
         let f = self.foot(list);
         let by = f.y + (f.h - self.p(36.0)) / 2;
-        let back = if wd.program.is_some() { "Uninstall it" } else { "Take it all back" };
+        // Its program went some other way since: what the list names may be in use by a newer one.
+        let back = if wd.program.is_some() { "Uninstall it" } else if !wd.rec.keys.is_empty() { "Show what's left" } else { "Take it all back" };
         let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, back, Act::TakeBack), (true, None, "Keep it", Act::KeepIt)]);
         self.foot_text(f, left, &format!("{} things noted", wd.rec.certain()), &format!(", {}", size(wd.bytes)), "");
         // The pane: the thing picked, or else what runs by itself.

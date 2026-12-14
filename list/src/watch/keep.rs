@@ -209,7 +209,7 @@ pub fn work(what: &str, told: &str) -> Option<String> {
         // First the lists, then the books: cut off between the two, the next look finds the same again and adds nothing twice.
         r.save().ok()?;
         let n = |s: Sure| r.entries.iter().filter(|e| e.sure == s).count();
-        out += &(Noted { key: r.keys.first().cloned().unwrap_or_default(), certain: n(Sure::Certain), unsure: n(Sure::Probably), name: r.name.clone(), first: r.adds.is_empty() && r.auto == super::Auto::Seen, file: r.file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()) }.line() + "\n");
+        out += &(Noted { key: r.keys.first().cloned().unwrap_or_default(), certain: n(Sure::Certain), unsure: n(Sure::Probably), name: r.name.clone(), first: r.adds.is_empty() && r.auto == super::Auto::Seen && !r.keys.iter().any(|k| before.programs.iter().any(|b| b.0 == *k)), file: r.file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()) }.line() + "\n");
     }
     // Another setup began meanwhile. Its first traces would be in the new books already, and nobody would see them as new.
     let more = setups(time).iter().any(|p| !known.told.setups.iter().any(|s| s.file == p.file));
@@ -315,6 +315,8 @@ pub fn run(h: &Hands) {
                 if rang && w.phase == Phase::Quiet { floor = floor.max(windows_now().saturating_sub(3 * 3600 * SECOND)); save(&w, &log, awake, floor); }
                 let mut s = Sight::default();
                 if rang || w.phase != Phase::Quiet {
+                    // The clock may have been set back.
+                    floor = floor.min(windows_now());
                     // Windows' installer stays a while after its work, so it says itself when that is done.
                     let (packages, running): (Vec<Process>, Vec<Process>) = setups(floor).into_iter().partition(|p| p.name.eq_ignore_ascii_case("msiexec.exe"));
                     s = Sight { rang, running, works: installer_works(), busy: (h.busy)(), hold: hold() };
@@ -328,7 +330,9 @@ pub fn run(h: &Hands) {
                     for r in &w.runs { words(format!("setup seen: {}", r.file)); }
                     let now = windows_now();
                     save(&w, &log, awake, floor);
-                    let said = (h.help)("look", &known(&w, &log, awake, floor).text());
+                    // Something was written to Windows' list, but no program came, went or has another version: nothing to look for.
+                    let same = w.again.is_empty() && was.as_ref() == Some(&marks(&programs(&world)));
+                    let said = if same { Some(format!("nothing new\n{DONE}")) } else { (h.help)("look", &known(&w, &log, awake, floor).text()) };
                     match said.as_deref().and_then(heard) {
                         Some(noted) => {
                             words(format!("looked{}: {}", if open { ", its setup is still open" } else { "" }, said.unwrap_or_default().replace('\n', " | ")));

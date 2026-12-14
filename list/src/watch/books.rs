@@ -2,7 +2,7 @@
 
 //! The registry as it was at the last look: fingerprints of the names, nothing of what they say. Windows tells when a
 //! key last changed, so only those are read again. Kept on disk with Windows' list of programs and of tasks.
-use super::{always::{calm, folder, SECOND}, photo::{self, What}, put};
+use super::{always::{calm, folder, SECOND}, esc, photo::{self, What}, put, unesc};
 use shimatsu_core::{names::*, reg::{Key, Rights}};
 use std::{collections::HashSet, sync::{Condvar, Mutex}};
 
@@ -14,6 +14,8 @@ const START: u64 = 0xcbf29ce484222325;
 fn on(mut h: u64, name: &[u16]) -> u64 {
     for &c in name {
         if c < 128 { h = (h ^ (c as u8).to_ascii_lowercase() as u64).wrapping_mul(PRIME); }
+        // Half of a letter outside the first plane has no capital, but says which one it is.
+        else if (0xd800..0xe000).contains(&c) { h = (h ^ c as u64).wrapping_mul(PRIME); }
         else { for b in String::from_utf16_lossy(&[c]).to_lowercase().bytes() { h = (h ^ b as u64).wrapping_mul(PRIME); } }
     }
     h
@@ -51,7 +53,7 @@ impl Books {
         let (text, keys) = (u(16)? as usize, u(24)? as usize);
         let mut r = Books { time: u(8)?, ..Books::default() };
         for l in std::str::from_utf8(b.get(32..32usize.checked_add(text)?)?).ok()?.lines() {
-            match l.split_once('\t') { Some(("", t)) => r.tasks.push(t.into()), Some((k, v)) => r.programs.push((k.into(), v.into())), None => {} }
+            match l.split_once('\t') { Some(("", t)) => r.tasks.push(unesc(t)), Some((k, v)) => r.programs.push((unesc(k), unesc(v))), None => {} }
         }
         r.keys = b.get(32 + text..end)?.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
         if keys > r.keys.len() { return None; }
@@ -60,8 +62,8 @@ impl Books {
         Some(r)
     }
     fn bytes(&self) -> Vec<u8> {
-        let mut text: String = self.programs.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
-        for t in &self.tasks { text += &format!("\t{t}\n"); }
+        let mut text: String = self.programs.iter().map(|(k, v)| format!("{}\t{}\n", esc(k), esc(v))).collect();
+        for t in &self.tasks { text += &format!("\t{}\n", esc(t)); }
         let mut b = Vec::with_capacity(self.size() * 8 + text.len() + 48);
         b.extend(HEAD);
         for n in [self.time, text.len() as u64, self.keys.len() as u64] { b.extend(n.to_le_bytes()); }
@@ -76,7 +78,7 @@ impl Books {
 
 struct Job { path: Name, print: u64, when: u64, kids: bool }
 #[derive(Default)]
-struct Found { keys: Vec<u64>, values: Vec<u64>, touched: HashSet<u32>, new: Vec<New>, opened: usize, seen: usize }
+struct Found { keys: Vec<u64>, values: Vec<u64>, touched: HashSet<u64>, new: Vec<New>, opened: usize, seen: usize }
 
 /// Where programs write to, and what isn't gone into: Windows' own books, which the rules leave out anyway. Of those only
 /// the places where a program has its entries. In small letters, by Windows' own names.
@@ -137,7 +139,8 @@ pub fn look((roots, skip): (Vec<String>, HashSet<Name>), before: Option<&Books>,
         for v in &b.values {
             let k = v >> 32;
             while i < all.keys.len() && all.keys[i] >> 32 < k { i += 1; }
-            if i < all.keys.len() && all.keys[i] >> 32 == k && !all.touched.contains(&(k as u32)) { all.values.push(*v); }
+            // Two keys can share this half. Then the one that wasn't read again keeps what it had.
+            if all.keys[i..].iter().take_while(|p| *p >> 32 == k).any(|p| !all.touched.contains(p)) { all.values.push(*v); }
         }
     }
     all.values.sort_unstable();
@@ -159,7 +162,7 @@ fn key(j: Job, before: Option<&Books>, skip: &HashSet<Name>, room: &mut Vec<u64>
     // Some only administrators may read. They still count as there.
     let Ok(k) = Key::open(None, &j.path, READ, false) else { return };
     if touched {
-        out.touched.insert((j.print >> 32) as u32);
+        out.touched.insert(j.print);
         let mut fresh: HashSet<Name> = HashSet::new();
         for n in k.value_names().unwrap_or_default() {
             let p = value(j.print, &n);
@@ -202,4 +205,15 @@ mod tests {
         assert_eq!(on(START, &w(r"\REGISTRY\Software\ÄKARI")), on(on(START, &w(r"\registry\software")), &w(r"\äkari")));
         assert_ne!(value(on(START, &w("a")), &w("b")), value(on(START, &w("ab")), &w("")));
     }
+    /// a key's name may hold a line end or a tab. Then the books never match Windows' list again.
+    #[test]
+    fn odd_names_survive() {
+        for k in ["a\nb", "a\tb", "a\r"] {
+            let b = Books { programs: vec![(k.into(), "1.0".into())], tasks: vec!["\\x\ny".into()], ..Books::default() };
+            let r = Books::from(&b.bytes()).unwrap();
+            assert_eq!((r.programs, r.tasks), (b.programs, b.tasks));
+        }
+    }
+    #[test]
+    fn names_outside_the_first_plane_differ() { assert_ne!(on(START, &w("\u{1F600}")), on(START, &w("\u{1F601}"))); }
 }

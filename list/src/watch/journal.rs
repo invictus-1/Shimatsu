@@ -54,7 +54,7 @@ impl Log {
         let there = unsafe { GetLogicalDrives() };
         let fixed = |c: char| { let n: Vec<u16> = format!("{c}:\\\0").encode_utf16().collect(); unsafe { GetDriveTypeW(n.as_ptr()) == 3 } };
         let drives = (0..26u8).filter(|i| there & 1 << i != 0).map(|i| (b'A' + i) as char).filter(|c| fixed(*c))
-            .filter_map(|c| { let a = about(&open(c)?)?; Some(Drive { letter: c, id: a.id, at: a.next, whole: now, live: HashMap::new() }) }).collect();
+            .filter_map(|c| { let h = open(c)?; let a = about(&h)?; let mut d = Drive { letter: c, id: a.id, at: a.next, whole: now, live: HashMap::new() }; d.read(&h).ok()?; Some(d) }).collect();
         Log { drives, changes: 0 }
     }
     /// Drives that were plugged in since.
@@ -73,9 +73,9 @@ impl Log {
             if a.id != d.id { d.live.clear(); }
             if d.whole == u64::MAX { d.whole = now; }
             // Switched off and on again, or forgotten faster than it was read.
-            if a.id != d.id || d.at < first { (d.id, d.at, d.whole) = (a.id, first, now); part = 1.0; }
+            if a.id != d.id || d.at < first || d.at > a.next { (d.id, d.at, d.whole) = (a.id, first, now); part = 1.0; }
             else { part = part.max((a.next - d.at) as f64 / a.size.max(1) as f64); }
-            match d.read(&h) { Ok(n) => self.changes += n, Err(()) => { d.whole = now; part = 1.0; } }
+            match d.read(&h) { Ok(n) => self.changes += n, Err(()) => { (d.at, d.whole) = (-1, now); part = 1.0; } }
             // Never more than this in memory: the older half goes.
             if d.live.len() > MOST { let mut t: Vec<u64> = d.live.values().map(|f| f.when).collect(); let n = t.len() / 2; let half = *t.select_nth_unstable(n).1; d.live.retain(|_, f| f.when > half); d.live.shrink_to_fit(); d.whole = d.whole.max(half + 1); }
         }
@@ -177,5 +177,55 @@ mod tests {
         assert_eq!(m.kept(), 1);
         assert!(!m.whole('C', 10), "what it let go of, it no longer knows");
         Log::parse("drive C x\n\u{0}\n1 2 3 4 5 6\nzz zz 1\ndrive");
+    }
+    /// the place in waiting.txt is after the journal's end (a wrong digit, or the drive was put back from a picture).
+    #[test]
+    fn a_place_after_the_end_is_noticed() {
+        let mut l = Log::begin(1);
+        l.drives.retain(|d| d.letter == 'C');
+        l.drives[0].at += 1 << 40;
+        let r: Vec<(f64, i64)> = (0..3).map(|i| (l.read(100 + i), l.drives[0].at)).collect();
+        println!("{r:?} whole {}", l.drives[0].whole);
+        assert!(r[2].0 < 1.0, "it never finds its way back: {r:?}");
+    }
+    /// the numbers of a file that is deleted and made again, and of a file with two names.
+    #[test]
+    fn two_names_and_again() {
+        let d = std::env::temp_dir().join(format!("rev1-j-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("old.txt"), "x").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let mut l = Log::begin(0);
+        l.drives.retain(|d| d.letter == 'C');
+        std::fs::hard_link(d.join("old.txt"), d.join("second.txt")).unwrap();
+        std::fs::write(d.join("a.txt"), "x").unwrap();
+        std::fs::remove_file(d.join("a.txt")).unwrap();
+        std::fs::write(d.join("a.txt"), "x").unwrap();
+        std::fs::write(d.join("\u{1F600}.txt"), "x").unwrap();
+        l.read(0);
+        let m: Vec<Made> = l.made(0).0.into_iter().filter(|m| m.path.contains("rev1-j-")).collect();
+        std::fs::remove_dir_all(&d).unwrap();
+        println!("{m:?}");
+        assert_eq!(m.iter().filter(|m| m.path.ends_with("a.txt")).count(), 1);
+    }
+    /// the place is in the middle of a record.
+    #[test]
+    fn a_place_inside_a_record() {
+        let mut l = Log::begin(1);
+        l.drives.retain(|d| d.letter == 'C');
+        let d0 = l.drives[0].at;
+        for back in [8, 4096 + 8, 1 << 20 | 24] {
+            l.drives[0].at = d0 - back;
+            let r: Vec<(f64, i64, u64)> = (0..3).map(|i| (l.read(100 + i), l.drives[0].at - d0, l.drives[0].whole)).collect();
+            println!("back {back}: {r:?} error {}", unsafe { GetLastError() });
+        }
+    }
+    #[test]
+    fn bad_place_in_the_kept_text() {
+        let mut l = Log::begin(1);
+        l.drives.retain(|d| d.letter == 'C');
+        l.drives[0].at += 1 << 40;
+        l.read(100);
+        assert!(!l.whole('C', 50), "it says it knows everything, but reads nothing");
     }
 }

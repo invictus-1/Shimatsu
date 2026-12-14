@@ -10,8 +10,8 @@ pub const APP: &str = "Shimatsu";
 /// The app's own source files, the only names an entry may give as its place. A test compares them
 /// with the folders in `SOURCES`.
 pub const FILES: &[&str] = &[
-    "always.rs", "art.rs", "books.rs", "classic.rs", "command.rs", "cut.rs", "demo.rs", "disk.rs", "files.rs", "gfx.rs", "guard.rs", "held.rs", "helper.rs", "here.rs", "icons.rs", "journal.rs", "keep.rs", "keep_tests.rs", "lib.rs", "live.rs", "look.rs", "main.rs", "mod.rs",
-    "names.rs", "old.rs", "photo.rs", "problem_list.rs", "problems.rs", "problems_test.rs", "reg.rs", "rules.rs", "rules_tests.rs", "run.rs", "save.rs", "scan.rs", "scene.rs", "sched.rs", "setup.rs", "size.rs", "startup.rs", "store.rs", "theme.rs",
+    "always.rs", "always_tests.rs", "art.rs", "books.rs", "classic.rs", "command.rs", "cut.rs", "demo.rs", "disk.rs", "files.rs", "gfx.rs", "guard.rs", "held.rs", "helper.rs", "here.rs", "homes_tests.rs", "icons.rs", "journal.rs", "keep.rs", "keep_tests.rs", "lib.rs", "lists_tests.rs", "live.rs", "look.rs", "main.rs", "mod.rs",
+    "names.rs", "old.rs", "photo.rs", "problem_list.rs", "problems.rs", "problems_test.rs", "reg.rs", "rules.rs", "rules_nasty.rs", "rules_tests.rs", "run.rs", "save.rs", "scan.rs", "scene.rs", "sched.rs", "setup.rs", "size.rs", "startup.rs", "store.rs", "theme.rs",
     "trace.rs", "tray.rs", "ui.rs", "used.rs", "vault.rs", "who.rs",
 ];
 #[cfg(test)]

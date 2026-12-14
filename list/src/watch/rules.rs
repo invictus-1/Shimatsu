@@ -149,7 +149,7 @@ impl Mind<'_> {
         let mut best: Option<(usize, usize)> = None;
         for (n, c) in self.came.iter().enumerate() {
             for h in &c.homes {
-                let whole = |i: usize| !t[..i].ends_with(|c: char| c.is_alphanumeric() || c == '\\') && t[i + h.len()..].chars().next().is_none_or(|c| "\\\"'|;,<>)]}\t".contains(c));
+                let whole = |i: usize| (!t[..i].ends_with(|c: char| c.is_alphanumeric() || c == '\\') || t[..i].ends_with(r"\??\") || t[..i].ends_with(r"\?\")) && t[i + h.len()..].chars().next().is_none_or(|c| "\\\"'|;,<>)]}\t".contains(c));
                 if best.is_none_or(|b| h.len() > b.0) && t.match_indices(h.as_str()).any(|(i, _)| whole(i)) { best = Some((h.len(), n)); }
             }
             if let Some((code, _)) = &c.code { if best.is_none() && t.contains(code.as_str()) { best = Some((0, n)); } }
@@ -163,6 +163,26 @@ impl Mind<'_> {
             let p = &p[..p.find(['"', '|', ';', ',', '<', '>']).unwrap_or(p.len())];
             [".exe", ".dll", ".ocx", ".com", ".bat", ".cmd"].iter().any(|e| p.contains(e)) && !p.starts_with(&self.win) && self.names(p).is_none()
         })
+    }
+    /// The program that is started here. That another program is told about its folder is no reason.
+    fn starts(&self, t: &str) -> Option<usize> {
+        const HELPERS: [&str; 13] = ["rundll32", "regsvr32", "msiexec", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "java", "javaw", "python", "pythonw"];
+        let mut who = None;
+        for l in t.split('|').map(str::trim).filter(|l| !l.is_empty()) {
+            let end = match l.strip_prefix('"') { Some(q) => q.find('"').map_or(l.len(), |i| i + 2), None => [".exe", ".com", ".bat", ".cmd"].iter().filter_map(|e| l.find(e)).min().map_or_else(|| l.find(' ').unwrap_or(l.len()), |i| i + 4) };
+            let (f, rest) = l.split_at(end);
+            let n = self.names(f).or_else(|| {
+                let name = last(f.trim_matches('"'));
+                if !HELPERS.contains(&name.strip_suffix(".exe").unwrap_or(name)) { return None; }
+                // A helper is told what to start by the first path after it.
+                let i = rest.find(r":\").filter(|&i| i > 0 && rest.is_char_boundary(i - 1));
+                let first = i.map_or(rest, |i| { let p = &rest[i - 1..]; &p[..p.find(['"', ',', ';']).unwrap_or(p.len())] });
+                self.names(first)
+            })?;
+            if who.is_some_and(|w| w != n) { return None; }
+            who = Some(n);
+        }
+        who
     }
     /// The one program all this speaks of, and whether nothing in it speaks of another.
     fn speaks_of(&self, unit: &[usize]) -> (Option<usize>, bool) {
@@ -188,7 +208,9 @@ impl Mind<'_> {
             let p = self.low[i].clone();
             let up = parent(&p);
             if personal(&p) || p.contains(r"\temp\") || windows_books(&p) { continue; }
-            let at = |c: &Came| places.iter().any(|q| q == up) || places.iter().any(|q| q == parent(up)) && c.who.maker_named(last(up));
+            // Right on a drive or in the person's own folder, anybody makes folders, and a name can be a word like "Photos".
+            let places: Vec<&String> = places.iter().filter(|q| q.contains('\\') && !(q.starts_with(r"c:\users\") || q[1..].starts_with(r":\users\")) || q.matches('\\').count() > 2).collect();
+            let at = |c: &Came| places.iter().any(|q| *q == up) || places.iter().any(|q| *q == parent(up)) && c.who.maker_named(last(up));
             let fit: Vec<usize> = (0..self.came.len()).filter(|&n| self.came[n].who.named(last(&p)) && at(&self.came[n])).collect();
             let [n] = fit[..] else { continue };
             for j in self.under(&p) { self.give(j, n, "a new folder called like it"); }
@@ -197,11 +219,16 @@ impl Mind<'_> {
     /// Windows' list, and Windows' installer, which wrote down for each part where it went.
     fn installer(&mut self) {
         const ITS: &str = "Windows' installer says it's its part";
+        // Which packages name the same part: then it's no single one's.
+        let mut users: HashMap<String, HashSet<&str>> = HashMap::new();
+        for i in 0..self.things.len() { if let Some((k, v)) = self.low[i].split_once('|') { if v.len() == 32 && notes(&self.low[i], v) && !k.is_empty() { for p in part(&self.text[i], &self.low[i]) { users.entry(p).or_default().insert(v); } } } }
+        let users: HashMap<String, usize> = users.into_iter().map(|(p, v)| (p, v.len())).collect();
         for (n, c) in self.came.iter().enumerate() {
             for k in &c.keys { for j in self.under(k) { self.give(j, n, "its entry in Windows' list of programs"); } }
             let Some((_, code)) = &c.code else { continue };
             let parts: Vec<String> = (0..self.things.len()).filter(|&i| notes(&self.low[i], code)).flat_map(|i| part(&self.text[i], &self.low[i])).collect();
             for p in parts {
+                if users.get(&p).is_some_and(|u| *u > 1) { continue; }
                 if let Some(&i) = self.at.get(&(false, p.as_str())) { self.give(i, n, ITS); }
                 // A name with a "\" at its end is a whole key.
                 let key = p.trim_end_matches('\\');
@@ -219,7 +246,7 @@ impl Mind<'_> {
                 let (name, up) = (last(&self.low[*i]), last(parent(&self.low[*i])));
                 let top = below(&self.low[*i]).is_some_and(|b| b.1.len() == 1);
                 // Called like it. Or it speaks of it and lies in its maker's key. A maker's own key can hold several programs' things.
-                let fit: Vec<usize> = (0..self.came.len()).filter(|&n| { let c = &self.came[n]; let maker = top && c.who.maker_named(name) && self.came.len() > 1; c.who.named(name) && !maker || !top && who == Some(n) && c.who.maker_named(up) }).collect();
+                let fit: Vec<usize> = (0..self.came.len()).filter(|&n| { let c = &self.came[n]; let maker = top && c.who.maker_named(name) && self.came.len() > 1; c.who.named(name) && !maker && (top || c.who.maker_named(up) || c.who.named(up) || self.dir(parent(&self.low[*i])).is_some()) || !top && who == Some(n) && c.who.maker_named(up) }).collect();
                 if let [n] = fit[..] { Some(n).filter(|_| who.is_none_or(|w| w == n)) } else { None }
             };
             if let Some(n) = n { for &j in unit { self.give(j, n, if *s == Spot::Part { "Windows starts it by this" } else { "a key called like it" }); } }
@@ -287,15 +314,16 @@ impl Mind<'_> {
             if self.own[i].is_some() { continue; }
             let t = &self.text[i];
             let n = match self.things[i].what {
-                What::Task => self.names(t).filter(|_| !self.foreign(t)),
+                What::Task => self.starts(t).filter(|_| !self.foreign(t)),
                 What::Value => {
                     let (key, name) = self.low[i].split_once('|').unwrap_or((&self.low[i], ""));
                     let end = |e: &str| key.ends_with(e);
-                    if end(r"\currentversion\run") || end(r"\currentversion\runonce") || end(r"\firewallpolicy\firewallrules") { self.names(t).filter(|_| !self.foreign(t)) }
+                    if end(r"\currentversion\run") || end(r"\currentversion\runonce") { self.starts(t).filter(|_| !self.foreign(t)) }
+                    else if end(r"\firewallpolicy\firewallrules") { self.names(t).filter(|_| !self.foreign(t)) }
                     else if end(r"\currentversion\shareddlls") { self.names(name) }
                     // A key with its name that an earlier installation left.
                     else if self.dir(key).is_none() && spot(key) == Spot::Named && !self.foreign(t) {
-                        let fit: Vec<usize> = (0..self.came.len()).filter(|&n| self.came[n].who.named(last(key)) && self.names(t).is_none_or(|w| w == n)).collect();
+                        let fit: Vec<usize> = (0..self.came.len()).filter(|&n| { let (c, up) = (&self.came[n].who, last(parent(key))); c.named(last(key)) && if below(key).is_some_and(|b| b.1.len() == 1) { !c.maker_named(last(key)) } else { c.maker_named(up) || c.named(up) } } && self.names(t).is_none_or(|w| w == n)).collect();
                         if let [n] = fit[..] { Some(n) } else { None }
                     }
                     else { None }
@@ -412,3 +440,6 @@ pub fn part_folders(things: &[Thing], code: &str, fine: impl Fn(&str) -> bool) -
 #[cfg(test)]
 #[path = "rules_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "rules_nasty.rs"]
+mod nasty;

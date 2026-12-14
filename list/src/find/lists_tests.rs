@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Made-up cases for lists that were kept: what they say later, when the PC has gone on.
+use super::*;
+use crate::watch::{photo::mark_of, Auto, Entry, What as W};
+use std::path::{Path, PathBuf};
+
+struct Room(PathBuf);
+impl Room {
+    fn new(n: &str) -> Room {
+        let exe = std::env::current_exe().unwrap();
+        let p = exe.parent().unwrap().join(format!("made-up-{n}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        Room(p)
+    }
+    fn put(&self, rel: &str, text: &str) -> PathBuf { let p = self.0.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, text).unwrap(); p }
+}
+impl Drop for Room { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
+fn world() -> World { World::usual("Q:", "Mika", "S-1-5-21-1-2-3-1001") }
+fn n(p: &Path) -> Name { w(&p.to_string_lossy()) }
+fn key(k: &str) -> Name { w(&format!(r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{k}")) }
+fn who(name: &str, k: &str, home: Option<&Path>) -> Who { Who { id: key(k), keys: vec![key(k)], name: name.into(), names: vec![who::product(name)], homes: home.map(|h| up(&n(h))).into_iter().collect(), ..Who::default() } }
+fn e(p: &Path, sure: Sure) -> Entry { Entry { what: if p.is_dir() { W::Dir } else { W::File }, path: p.to_string_lossy().into_owned(), new: true, sure, why: String::new(), mark: mark_of(p).unwrap() } }
+fn rec(auto: Auto, k: &str, entries: Vec<Entry>) -> Record { Record { start: 1_780_000_000, end: 1_780_000_100, keys: vec![show(&key(k))], auto, entries, ..Record::default() } }
+fn at<'a>(v: &'a [Found], p: &Path) -> &'a Found { v.iter().find(|f| matches!(&f.thing, Thing::Path(q) if up(q) == up(&n(p)))).unwrap_or_else(|| panic!("{v:?}")) }
+
+/// Installed, then played for hours before Shimatsu looked (a full screen puts the look off up to 4 hours; with the
+/// tray part off it can be days). The saved games are in the game's new folder, so in its list, too.
+#[test]
+fn saved_games_in_its_own_folder_stay_yours() {
+    let r = Room::new("saves");
+    let home = r.0.join("Lantern");
+    let all = [r.put(r"Lantern\lantern.exe", "x"), r.put(r"Lantern\saves\slot1.sav", "mine"), home.join("saves"), home.clone()];
+    let me = who("Lantern", "Lantern", Some(&home));
+    let noted: Vec<Entry> = all.iter().map(|p| e(p, Sure::Certain)).collect();
+    // Its own uninstaller took the program and left these.
+    std::fs::remove_file(&all[0]).unwrap();
+    assert!(!at(&find(&me, &[], &Scan::default(), &world()), &home).ticked, "without a list");
+    for a in [Auto::Seen, Auto::Later] {
+        let l = rec(a, "Lantern", noted.clone());
+        let f = find_with(&me, &[], &Scan::default(), &world(), Some(&l));
+        assert!(!at(&f, &home).ticked, "{}", at(&f, &home).says);
+    }
+}
+/// The maker's folder was the program's alone. During an update another program put something in it: "not sure" in the list.
+#[test]
+fn not_sure_inside_a_certain_folder_is_not_made_certain() {
+    let r = Room::new("unsure");
+    let top = r.0.join("Mado");
+    let a = r.put(r"Mado\Lantern\a.json", "x");
+    let b = r.put(r"Mado\Kite\kite.json", "y");
+    let sure = vec![e(&top, Sure::Certain), e(a.parent().unwrap(), Sure::Certain), e(&a, Sure::Certain)];
+    let me = who("Lantern", "Lantern", None);
+    let t = world();
+    let tell = |l: &Record| {
+        let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect();
+        Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(l), idx, several: false }.since(&Thing::Path(n(&top))).unwrap()
+    };
+    let not_noted = tell(&rec(Auto::Seen, "Lantern", sure.clone()));
+    assert_eq!(not_noted.2, 2, "{not_noted:?}");
+    for s in [Sure::Probably, Sure::Other] {
+        let noted = tell(&rec(Auto::Seen, "Lantern", sure.iter().cloned().chain([e(b.parent().unwrap(), s), e(&b, s)]).collect()));
+        assert_eq!(noted.2, 2, "{noted:?}");
+    }
+}
+/// The same in the registry. Only reads a key every Windows has.
+#[test]
+fn not_sure_inside_a_certain_key_counts_as_come_since() {
+    let k = w(r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts");
+    let values = Key::open(None, &k, READ, false).unwrap().values().unwrap();
+    let mut l = rec(Auto::Seen, "Lantern", vec![Entry { what: W::Key, path: show(&k), new: true, sure: Sure::Certain, why: String::new(), mark: 0 }]);
+    l.entries.extend(values.iter().map(|v| Entry { what: W::Value, path: format!("{}|{}", show(&k), show(&v.name)), new: true, sure: Sure::Probably, why: String::new(), mark: 0 }));
+    let (me, t) = (who("Lantern", "Lantern", None), world());
+    let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect();
+    let o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(&l), idx, several: false };
+    assert!(o.came(&k, 0) > 0);
+}
+/// "Python 3.12" and "Python 3.13": both are called "python", and both use the folder that the first one made.
+/// Automatic watching only knew it by its name, and the name fits both.
+#[test]
+fn a_folder_called_like_another_installed_program_stays() {
+    let r = Room::new("rival");
+    let d = r.0.join("Python");
+    let f = r.put(r"Python\settings.json", "x");
+    let (me, other) = (who("Python 3.12", "P312", None), who("Python 3.13", "P313", None));
+    let s = Scan { dirs: vec![scan::Dir { path: n(&d), name: "Python".into(), maker: String::new(), spot: Spot::AppData, place: "Roaming".into() }], ..Scan::default() };
+    let no_list = find(&me, &[other.clone()], &s, &world());
+    assert_eq!(at(&no_list, &d).group, Group::Shared);
+    let l = rec(Auto::Seen, "P312", vec![e(&d, Sure::Certain), e(&f, Sure::Certain)]);
+    let v = find_with(&me, &[other], &s, &world(), Some(&l));
+    assert_eq!((at(&v, &d).group, at(&v, &d).ticked), (Group::Shared, false), "{}", at(&v, &d).says);
+}
+/// Lantern 1 is in the list as {A}. Windows' installer updated it to Lantern 2, {B}. On the Watch page the old list has no
+/// program any more, and "Take it all back" offers everything it names, as `live::show_watched` asks for it.
+#[test]
+fn a_list_whose_program_went_on_under_another_key() {
+    let r = Room::new("stale");
+    let d = r.0.join("Lantern");
+    let f = r.put(r"Lantern\settings.json", "x");
+    let now = who("Lantern", "{B}", None);
+    let l = rec(Auto::Seen, "{A}", vec![e(&d, Sure::Certain), e(&f, Sure::Certain)]);
+    let nobody = Who { name: "Lantern".into(), ..Who::default() };
+    let v = find_with(&nobody, &[now], &Scan::default(), &world(), Some(&l));
+    assert!(v.iter().all(|f| !f.ticked), "{v:?}");
+}
+#[test]
+fn words_claim_no_more_than_is_known() {
+    let r = Room::new("words");
+    let f = r.put("a.dll", "x");
+    let (me, t) = (who("Lantern", "Lantern", None), world());
+    let say = |l: &Record| { let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect(); Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(l), idx, several: false }.since(&Thing::Path(n(&f))).unwrap().1 };
+    let mut bad = vec![];
+    // Nobody watched, so nobody knows that others were busy, or that its setup was running.
+    for a in [Auto::Seen, Auto::Later] { let s = say(&rec(a, "Lantern", vec![e(&f, Sure::Probably)])); if s.contains("were busy") { bad.push(format!("{a:?}: {s}")); } }
+    // Came with an update noticed by itself, months after "Install with Shimatsu".
+    let mut base = rec(Auto::No, "Lantern", vec![]);
+    base.file = "1-0.txt".into();
+    let mut add = rec(Auto::Seen, "Lantern", vec![e(&f, Sure::Certain)]);
+    (add.adds, add.start, add.end) = ("1-0.txt".into(), 1_785_000_000, 1_785_000_100);
+    let s = say(&watch::together(vec![base, add])[0]);
+    if s.starts_with("Shimatsu watched its setup make it") { bad.push(format!("joined: {s}")); }
+    // The clock was wrong then, or is now.
+    let mut l = rec(Auto::Seen, "Lantern", vec![e(&f, Sure::Certain)]);
+    l.start = 7_000_000_000;
+    let s = say(&l);
+    if s.contains(" on ,") || s.contains(" on .") { bad.push(format!("no day: {s}")); }
+    assert!(bad.is_empty(), "{bad:#?}");
+}

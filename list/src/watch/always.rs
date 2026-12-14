@@ -67,12 +67,29 @@ pub fn file_of(id: usize) -> String {
     use windows_sys::Win32::System::Threading::*;
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id as u32);
-        if h.is_null() { return String::new(); }
+        if h.is_null() { return file_said(id); }
         let (mut b, mut n) = ([0u16; 1024], 1024);
         let ok = QueryFullProcessImageNameW(h, 0, b.as_mut_ptr(), &mut n);
         CloseHandle(h);
         if ok == 0 { String::new() } else { String::from_utf16_lossy(&b[..n as usize]) }
     }
+}
+/// The same for what runs as another account: Windows tells it without opening the program, as "\Device\HarddiskVolume3\…".
+fn file_said(id: usize) -> String {
+    #[link(name = "ntdll")]
+    unsafe extern "system" { fn NtQuerySystemInformation(class: u32, out: *mut std::ffi::c_void, len: u32, need: *mut u32) -> i32; }
+    let mut b = vec![0u16; 2048];
+    // The number, then a text's length, its room and where it is.
+    let mut q = [id, 4096 << 16, b.as_mut_ptr() as usize];
+    if unsafe { NtQuerySystemInformation(0x58, q.as_mut_ptr() as _, 24, null_mut()) } != 0 { return String::new(); }
+    let said = String::from_utf16_lossy(&b[..((q[1] & 0xffff) / 2).min(2048)]);
+    let there = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26u8).filter(|i| there & 1 << i != 0).map(|i| (b'A' + i) as char).find_map(|c| {
+        let mut d = [0u16; 512];
+        let n = unsafe { windows_sys::Win32::Storage::FileSystem::QueryDosDeviceW(wz(&format!("{c}:")).as_ptr(), d.as_mut_ptr(), 512) };
+        let d = String::from_utf16_lossy(&d[..d.iter().position(|x| *x == 0).unwrap_or(0).min(n as usize)]);
+        said.strip_prefix(&d).filter(|r| !d.is_empty() && r.starts_with('\\')).map(|r| format!("{c}:{r}"))
+    }).unwrap_or_default()
 }
 /// What looks like a setup among what runs, started after the last look: the first of its chain, which the person started.
 pub fn setups(after: u64) -> Vec<Process> {
@@ -155,6 +172,8 @@ fn entry_time(p: &Program) -> Option<u64> { p.keys.iter().filter_map(|k| shimats
 /// Also says how many new files couldn't be found by their number: gone again, or only administrators may ask.
 pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &Told, known: &[Record]) -> (Vec<Record>, usize) {
     let setups = &told.setups[..];
+    // 0: the clock was set back, so nobody knows when the last look was.
+    let last = if before.time == 0 { windows_now() } else { before.time };
     let old: HashMap<&str, &str> = before.programs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let again = |p: &Program| p.keys.iter().any(|k| told.again.iter().any(|a| a.eq_ignore_ascii_case(&show(k))));
     let came: Vec<&Program> = list.iter().filter(|p| !ours(p) && (again(p) || p.keys.iter().any(|k| old.get(show(k).as_str()) != Some(&p.version.as_str())))).collect();
@@ -164,17 +183,18 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     let there = |p: &Program| p.keys.iter().any(|k| old.contains_key(show(k).as_str()));
     let base: Vec<Option<Option<&Record>>> = came.iter().map(|p| {
         let r = known.iter().find(|r| r.keys.iter().any(|k| p.keys.iter().any(|q| show(q).eq_ignore_ascii_case(k))))?;
-        let now = r.end >= seconds(before.time);
-        if now && r.auto == Auto::No { return Some(None); }
+        let now = r.end >= seconds(last);
+        if now && r.auto == Auto::No && !r.joined { return Some(None); }
         (now || there(p) || again(p)).then_some(Some(r))
     }).collect();
     // Without a setup that was seen: from a minute before its entry was made, as the registry tells it, or before its
     // folder was. Many setups make the entry last, and are gone right after.
     let entry = || new.iter().filter(|n| n.what == What::Key && came.iter().any(|p| p.keys.iter().any(|k| show(k).eq_ignore_ascii_case(&n.path)))).map(|n| n.when).min();
-    let home = || came.iter().filter_map(|p| p.home.as_ref()).filter_map(|h| { use std::os::windows::fs::MetadataExt; std::fs::metadata(show(h)).ok().map(|m| m.creation_time()) }).filter(|t| *t >= before.time).min();
+    // A folder much older than its entry was there before, whoever made it.
+    let home = || { let seen = entry(); came.iter().filter(|p| !there(p)).filter_map(|p| p.home.as_ref()).filter_map(|h| { use std::os::windows::fs::MetadataExt; std::fs::metadata(show(h)).ok().map(|m| m.creation_time()) }).filter(|t| *t >= last && seen.is_none_or(|e| *t + 3 * 3600 * SECOND >= e)).min() };
     // An update has no new entry: it was written again at its end.
     let update = || came.iter().filter(|p| there(p)).filter_map(|p| entry_time(p)).min().map(|t| t.saturating_sub(240 * SECOND));
-    let from = setups.iter().map(|s| s.since).min().or_else(|| entry().into_iter().chain(home()).chain(update()).min().map(|t| t.saturating_sub(60 * SECOND))).unwrap_or(before.time);
+    let from = setups.iter().map(|s| s.since).min().or_else(|| entry().into_iter().chain(home()).chain(update()).min().map(|t| t.saturating_sub(60 * SECOND))).unwrap_or(last);
     let (made, lost) = log.made(from);
     let mine = folder().parent().map(|p| p.to_string_lossy().to_lowercase() + "\\").unwrap_or_default();
     let mut paths: HashSet<(bool, String)> = HashSet::new();
@@ -183,7 +203,9 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         let low = path.to_lowercase();
         if !low.starts_with(&mine) && paths.insert((dir, low)) { things.push(Thing::new(if dir { What::Dir } else { What::File }, &path, "")); }
     };
-    for m in made { put(m.folder, m.path, &mut things); }
+    let young = |h: &str| { use std::os::windows::fs::MetadataExt; std::fs::metadata(h).is_ok_and(|m| m.is_dir() && m.creation_time() >= from) };
+    // A folder that only got another name or place holds what it held before.
+    for m in made.into_iter().filter(|m| !(m.folder && m.moved) || young(&m.path)) { put(m.folder, m.path, &mut things); }
     for n in new.iter().filter(|n| n.when >= from) { things.push(Thing { what: n.what, path: n.path.clone(), text: n.text.clone(), mark: n.mark }); }
     for (p, runs) in crate::find::scan::tasks() { if !before.tasks.contains(&p) { things.push(Thing { what: What::Task, mark: photo::fnv(runs.as_bytes()), path: p, text: runs }); } }
 
@@ -192,18 +214,25 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     // On a drive without a journal the folder itself says when it was made.
     let fresh = |h: &str| !roots.iter().any(|r| r == h || r.starts_with(&format!("{h}\\")))
         && (dirs.contains(h) || !log.whole(h.chars().next().unwrap_or('?').to_ascii_uppercase(), from) && std::fs::metadata(h).is_ok_and(|m| { use std::os::windows::fs::MetadataExt; m.is_dir() && m.creation_time() >= from }));
+    // Through a junction or a short name, the journal knows it by its real one.
+    let real = |h: &str| std::fs::canonicalize(h).ok().map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_lowercase()).filter(|r| r != h && !r.starts_with(r"unc\"));
+    // Something else that looks like a setup may have run for hours before. If its own setup is known, only what came after that start is new.
+    let began = |p: &Program| its_setups(p, setups).iter().map(|s| s.since).min().map(|t| t.saturating_sub(60 * SECOND));
+    let since = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; began(p).is_none_or(|t| std::fs::metadata(h).is_ok_and(|m| m.creation_time() >= t)) };
     let mut walk: Vec<String> = vec![];
     let programs: Vec<Came> = came.iter().zip(&base).map(|(p, base)| {
         let keys: Vec<String> = p.keys.iter().map(|k| show(k).to_lowercase()).collect();
         let who = Who::light(p);
-        let mut homes: Vec<String> = p.home.iter().map(|h| show(h).trim_end_matches('\\').to_lowercase()).collect();
+        // Only worked out: others may live there, too.
+        let mut homes: Vec<String> = p.home.iter().filter(|_| !who.guessed).map(|h| show(h).trim_end_matches('\\').to_lowercase()).collect();
         // A package says where it put its files.
         if matches!(p.from, crate::From::Msi(_)) {
             for c in keys.iter().filter_map(|k| k.rsplit('\\').next()).filter(|c| c.len() == 38) {
                 homes.extend(rules::part_folders(&things, &rules::packed(c), &fresh));
             }
         }
-        homes.retain(|h| !h.is_empty() && fresh(h) && !h.contains(r"\start menu\") && !crate::watch::windows_books(h));
+        homes.extend(homes.clone().iter().filter_map(|h| real(h)));
+        homes.retain(|h| !h.is_empty() && since(p, h) && (fresh(h) || real(h).is_some_and(|r| fresh(&r))) && !h.contains(r"\start menu\") && !crate::watch::windows_books(h));
         walk.extend(homes.iter().cloned());
         // Its list says which folder was made for it. What an update puts there is its own too.
         if let Some(Some(r)) = base {
@@ -218,6 +247,7 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         Came::new(who, keys, homes)
     }).collect();
     // The journal may have forgotten some of what's in its folder. The folder is new, so all in it is.
+    let mut older: HashSet<String> = HashSet::new();
     walk.sort();
     walk.dedup();
     for h in &walk {
@@ -229,7 +259,12 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
             for e in std::fs::read_dir(photo::long(&d)).into_iter().flatten().flatten() {
                 let Ok(t) = e.file_type() else { continue };
                 let p = d.join(e.file_name());
-                put(t.is_dir(), p.to_string_lossy().into_owned(), &mut things);
+                let s = p.to_string_lossy().into_owned();
+                // The journal knows everything since then, but not this, and it's older: its folder was only moved or renamed.
+                let moved = || log.whole(h.chars().next().unwrap_or('?').to_ascii_uppercase(), from) && e.metadata().is_ok_and(|m| { use std::os::windows::fs::MetadataExt; m.creation_time() < from });
+                let had = things.len();
+                put(t.is_dir(), s.clone(), &mut things);
+                if things.len() > had && moved() { older.insert(s.to_lowercase()); }
                 if t.is_dir() && !t.is_symlink() { todo.push(p); }
             }
         }
@@ -239,11 +274,24 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         for t in things.iter_mut().filter(|t| t.what == What::File && t.path.to_lowercase().ends_with(".lnk")) { t.text = crate::used::leads(&t.path).map(|l| shimatsu_core::here::expand(&l)).unwrap_or_default(); }
     }
     let says = rules::share(&things, &programs, &roots);
-    let whole = log.whole('C', from);
+    // Also the drives its folders are on.
+    let whole = log.whole('C', from) && walk.iter().all(|h| log.whole(h.chars().next().unwrap_or('C').to_ascii_uppercase(), from));
     let out = came.iter().zip(&base).enumerate().filter_map(|(n, (p, base))| {
         let base = match base { Some(None) => return None, Some(Some(r)) => Some(*r), None => None };
+        // What looks like the person's and was made after its setup, or beside an update, isn't certain.
+        let late = entry_time(p).unwrap_or(from + 60 * SECOND) + 60 * SECOND;
+        let update = base.is_some() || there(p);
+        let yours = |t: &Thing| {
+            use crate::find::look::{cat, Cat};
+            let l = t.path.to_lowercase();
+            let top = roots.iter().chain(&programs[n].homes).filter(|r| l.strip_prefix(r.as_str()).is_some_and(|x| x.starts_with('\\'))).map(|r| r.len() + 1).max().unwrap_or(0);
+            let born = || std::fs::metadata(photo::long(Path::new(&t.path))).is_ok_and(|m| { use std::os::windows::fs::MetadataExt; m.creation_time() > late });
+            t.what == What::File && match cat(l.get(top..).unwrap_or(&l), false) { Cat::Personal => update || born(), Cat::Other => born(), _ => false }
+        };
         let mut entries: Vec<Entry> = things.iter().zip(&says).filter_map(|(t, s)| {
+            if older.contains(&t.path.to_lowercase()) { return None; }
             let (sure, why) = match s { Says::Certain(m, why) if *m == n => (Sure::Certain, why.clone()), Says::Unsure(why) => (Sure::Probably, why.clone()), _ => return None };
+            let (sure, why) = if sure == Sure::Certain && yours(t) { (Sure::Probably, "made later, and it could be yours".to_string()) } else { (sure, why) };
             let mark = if t.what == What::File { photo::mark_of(Path::new(&t.path))? } else { t.mark };
             Some(Entry { what: t.what, path: t.path.clone(), new: true, sure, why, mark })
         }).collect();
@@ -270,12 +318,15 @@ fn places() -> Vec<String> {
     v.extend(more);
     v
 }
+/// The setups called like it.
+fn its_setups<'a>(p: &Program, setups: &'a [Process]) -> Vec<&'a Process> {
+    let who = Who::light(p);
+    setups.iter().filter(|s| { let f = who::norm(&Path::new(&s.file).file_stem().unwrap_or_default().to_string_lossy()); who.names.iter().any(|n| f.contains(n.as_str())) }).collect()
+}
 /// Which setup brought it. With several at once, only if a setup's own name says so.
 fn setup_of(p: &Program, setups: &[Process], programs: usize) -> String {
     if let ([s], 1) = (setups, programs) { return s.file.clone(); }
-    let who = Who::light(p);
-    let fit: Vec<&Process> = setups.iter().filter(|s| { let f = who::norm(&Path::new(&s.file).file_stem().unwrap_or_default().to_string_lossy()); who.names.iter().any(|n| f.contains(n.as_str())) }).collect();
-    if let [s] = fit[..] { s.file.clone() } else { String::new() }
+    if let [s] = its_setups(p, setups)[..] { s.file.clone() } else { String::new() }
 }
 
 // ---- waiting ----
@@ -335,3 +386,10 @@ impl Bell {
         was || self.places[i].there
     }
 }
+
+#[cfg(test)]
+#[path = "always_tests.rs"]
+mod always_tests;
+#[cfg(test)]
+#[path = "homes_tests.rs"]
+mod homes_tests;

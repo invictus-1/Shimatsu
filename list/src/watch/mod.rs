@@ -339,9 +339,10 @@ impl Record {
         match placed { Ok(p) => { self.file = p; Ok(()) } Err(e) => { let _ = std::fs::remove_file(&part); Err(e) } }
     }
     /// Takes in what came later. Where both know a thing, what it looked like last counts, and the better proof.
-    fn join(&mut self, more: Record) {
+    /// `at`: where each thing is in this list, kept from one joining to the next. Empty at the first.
+    fn join(&mut self, more: Record, at: &mut HashMap<(What, String), usize>) {
         let key = |e: &Entry| (e.what, e.path.to_lowercase());
-        let mut at: HashMap<(What, String), usize> = self.entries.iter().enumerate().map(|(i, e)| (key(e), i)).collect();
+        if at.is_empty() { at.extend(self.entries.iter().enumerate().map(|(i, e)| (key(e), i))); }
         for e in more.entries {
             match at.get(&key(&e)).copied() {
                 Some(i) => { let old = &mut self.entries[i]; old.mark = e.mark; if e.sure < old.sure && e.new { (old.sure, old.new, old.why) = (e.sure, true, e.why); } }
@@ -361,6 +362,8 @@ impl Record {
 pub fn all() -> Vec<Record> {
     together(std::fs::read_dir(folder()).into_iter().flatten().flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+        // Nothing this big was written by Shimatsu.
+        .filter(|e| e.metadata().is_ok_and(|m| m.len() < 64 << 20))
         .filter_map(|e| { let t = std::fs::read_to_string(e.path()).ok()?; let mut r = Record::parse(&t)?; r.file = e.path(); Some(r) })
         .collect())
 }
@@ -369,12 +372,18 @@ pub fn one(file: &Path) -> Option<Record> {
     let r = Record::parse(&std::fs::read_to_string(file).ok()?)?;
     Some(all().into_iter().find(|a| a.file == file).unwrap_or(Record { file: file.into(), ..r }))
 }
-fn together(mut v: Vec<Record>) -> Vec<Record> {
+pub(crate) fn together(mut v: Vec<Record>) -> Vec<Record> {
     let name = |r: &Record| r.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_lowercase());
     v.sort_by(|a, b| a.end.cmp(&b.end).then_with(|| a.file.cmp(&b.file)));
     let (more, mut out): (Vec<Record>, Vec<Record>) = v.into_iter().partition(|r| !r.adds.is_empty());
-    // One whose list is gone stands for itself.
-    for m in more { match out.iter_mut().find(|r| name(r) == m.adds.to_lowercase()) { Some(r) => r.join(m), None => out.push(m) } }
+    let mut place: HashMap<String, usize> = out.iter().enumerate().map(|(i, r)| (name(r), i)).collect();
+    let mut at: HashMap<usize, HashMap<(What, String), usize>> = HashMap::new();
+    for m in more {
+        let (own, to) = (name(&m), m.adds.to_lowercase());
+        // The first one whose list is gone stands for it.
+        let i = match place.get(&to) { Some(&i) => { out[i].join(m, at.entry(i).or_default()); i } None => { out.push(m); place.insert(to, out.len() - 1); out.len() - 1 } };
+        place.insert(own, i);
+    }
     out.sort_by(|a, b| b.start.cmp(&a.start));
     out
 }
@@ -383,3 +392,7 @@ pub fn of(keys: &[Name], all: &[Record]) -> Option<Record> {
     let mine: Vec<String> = keys.iter().map(|k| show(k).to_lowercase()).collect();
     all.iter().find(|r| r.keys.iter().any(|k| mine.contains(&k.to_lowercase()))).cloned()
 }
+
+#[cfg(test)]
+#[path = "lists_tests.rs"]
+mod lists_tests;
