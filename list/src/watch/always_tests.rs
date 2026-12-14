@@ -137,7 +137,8 @@ fn windows_says_the_file_without_opening() {
     assert_eq!(file_of(3), "");
 }
 /// A day of waiting in a moment: no handle stays open.
-#[test]
+/// Counts the whole process, so the other tests would disturb it: `cargo test --offline --lib no_handles -- --ignored`
+#[test] #[ignore]
 fn no_handles_are_left() {
     use windows_sys::Win32::System::Threading::*;
     let count = || { let mut n = 0; unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n); } n };

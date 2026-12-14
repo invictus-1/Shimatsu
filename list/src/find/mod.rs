@@ -167,7 +167,9 @@ impl<'a> Out<'a> {
         }
         let Thing::Path(p) = thing else { return Some((Sure::Certain, format!("{made}."), 0)) };
         // In its own folder, or one called like it, what's new is most likely its own too.
-        let own = self.who.holds(&up(p)) || parent(p).is_ok_and(|(_, n)| self.who.named(&show(n)));
+        // A program that came into a folder only called like it can be anybody's. In its own, `programs_left` asks about those.
+        let home = self.who.holds(&up(p));
+        let own = home || parent(p).is_ok_and(|(_, n)| self.who.named(&show(n)));
         let path = std::path::PathBuf::from(show(p));
         if e.what == watch::What::File {
             return Some(match watch::photo::mark_of(&path) { Some(m) if m == e.mark => (Sure::Certain, format!("{made}, and it hasn't changed since."), 0), _ => {
@@ -199,7 +201,7 @@ impl<'a> Out<'a> {
                         if was.is_some() { changed += 1 } else { came += 1 }
                         // Settings, caches and logs a program writes as it runs are its own; anything else could be yours.
                         let rel = fp.strip_prefix(&top).map_or_else(|_| fp.to_string_lossy().into_owned(), |r| r.to_string_lossy().into_owned());
-                        unclear |= matches!(look::cat(&rel, false), Cat::Personal | Cat::Other) || was.is_none() && !own;
+                        unclear |= matches!(look::cat(&rel, false), Cat::Personal | Cat::Other) || was.is_none() && (!own || !home && rel.to_lowercase().ends_with(".exe"));
                     }
                 }
             }

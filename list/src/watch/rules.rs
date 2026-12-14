@@ -246,7 +246,7 @@ impl Mind<'_> {
                 let (name, up) = (last(&self.low[*i]), last(parent(&self.low[*i])));
                 let top = below(&self.low[*i]).is_some_and(|b| b.1.len() == 1);
                 // Called like it. Or it speaks of it and lies in its maker's key. A maker's own key can hold several programs' things.
-                let fit: Vec<usize> = (0..self.came.len()).filter(|&n| { let c = &self.came[n]; let maker = top && c.who.maker_named(name) && self.came.len() > 1; c.who.named(name) && !maker && (top || c.who.maker_named(up) || c.who.named(up) || self.dir(parent(&self.low[*i])).is_some()) || !top && who == Some(n) && c.who.maker_named(up) }).collect();
+                let fit: Vec<usize> = (0..self.came.len()).filter(|&n| { let c = &self.came[n]; let maker = top && c.who.maker_named(name) && self.came.len() > 1; c.who.named(name) && !maker && (top || c.who.maker_named(up) || c.who.named(up) || self.dir(parent(&self.low[*i])).is_some() && !self.came.iter().any(|o| o.who.named(up))) || !top && who == Some(n) && c.who.maker_named(up) }).collect();
                 if let [n] = fit[..] { Some(n).filter(|_| who.is_none_or(|w| w == n)) } else { None }
             };
             if let Some(n) = n { for &j in unit { self.give(j, n, if *s == Spot::Part { "Windows starts it by this" } else { "a key called like it" }); } }
@@ -443,3 +443,6 @@ mod tests;
 #[cfg(test)]
 #[path = "rules_nasty.rs"]
 mod nasty;
+#[cfg(test)]
+#[path = "rules_merge.rs"]
+mod merge;

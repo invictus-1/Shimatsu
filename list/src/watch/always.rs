@@ -184,6 +184,11 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     let again = |p: &Program| p.keys.iter().any(|k| told.again.iter().any(|a| a.eq_ignore_ascii_case(&show(k))));
     let came: Vec<&Program> = list.iter().filter(|p| !ours(p) && (again(p) || p.keys.iter().any(|k| old.get(show(k).as_str()) != Some(&p.version.as_str())))).collect();
     if came.is_empty() { return (vec![], 0); }
+    // A setup around a package makes two entries for one program, and the package hides its own. The one that is shown gets all.
+    let inside = |p: &Program, q: &Program| p.hidden == Some(crate::Hidden::Asked) && q.hidden.is_none() && who::product(&p.name) == who::product(&q.name) && p.maker == q.maker && (p.home.is_none() || q.home.is_none() || p.home == q.home);
+    let around = |p: &Program| { let v: Vec<&Program> = came.iter().copied().filter(|q| inside(p, q)).collect(); if let [q] = v[..] { Some(q.keys.clone()) } else { None } };
+    let packed_in: Vec<(Vec<Name>, &Program)> = came.iter().filter_map(|p| Some((around(p)?, *p))).collect();
+    let came: Vec<&Program> = came.iter().copied().filter(|p| !packed_in.iter().any(|(_, i)| i.keys == p.keys)).collect();
     // The list an addition goes to, if the program was there before or was noted already. `None` inside: "Install with
     // Shimatsu" saw this very installation, and knows it better.
     let there = |p: &Program| p.keys.iter().any(|k| old.contains_key(show(k).as_str()));
@@ -210,9 +215,12 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         if !low.starts_with(&mine) && paths.insert((dir, low)) { things.push(Thing::new(if dir { What::Dir } else { What::File }, &path, "")); }
     };
     let young = |h: &str| { use std::os::windows::fs::MetadataExt; std::fs::metadata(h).is_ok_and(|m| m.is_dir() && m.creation_time() >= from) };
+    // A file that only got another name or place can be older than all this.
+    let mut carried: HashSet<String> = made.iter().filter(|m| m.moved && !m.folder).map(|m| m.path.to_lowercase()).collect();
     // A folder that only got another name or place holds what it held before.
     for m in made.into_iter().filter(|m| !(m.folder && m.moved) || young(&m.path)) { put(m.folder, m.path, &mut things); }
     for n in new.iter().filter(|n| n.when >= from) { things.push(Thing { what: n.what, path: n.path.clone(), text: n.text.clone(), mark: n.mark }); }
+    things.extend(others_parts(&things));
     for (p, runs) in crate::find::scan::tasks() { if !before.tasks.contains(&p) { things.push(Thing { what: What::Task, mark: photo::fnv(runs.as_bytes()), path: p, text: runs }); } }
 
     let roots = places();
@@ -225,20 +233,26 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     // Something else that looks like a setup may have run for hours before. If its own setup is known, only what came after that start is new.
     let began = |p: &Program| its_setups(p, setups).iter().map(|s| s.since).min().map(|t| t.saturating_sub(60 * SECOND));
     let since = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; began(p).is_none_or(|t| std::fs::metadata(h).is_ok_and(|m| m.creation_time() >= t)) };
+    // Right on a drive, or anywhere else people make folders themselves, one called "Tools" can be theirs and have things in
+    // it already. Without its own setup, such a folder has to be about as new as the entry.
+    let gathers = |h: &str| !who::good(&who::product(h.rsplit('\\').next().unwrap_or(""))) && (h.contains(r"\temp\") || !roots.iter().any(|r| r.contains('\\') && !(r[1..].starts_with(r":\users\") && r.matches('\\').count() == 2) && !rules::personal(&format!(r"{r}\x")) && h.starts_with(&format!(r"{r}\"))));
+    let entered = |p: &Program| new.iter().filter(|n| n.what == What::Key && p.keys.iter().any(|k| show(k).eq_ignore_ascii_case(&n.path))).map(|n| n.when).min().or_else(|| entry_time(p));
+    let filled = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; gathers(h) && began(p).is_none() && setups.len() != 1 && entered(p).is_some_and(|e| std::fs::metadata(h).is_ok_and(|m| m.creation_time() + 600 * SECOND < e)) };
     let mut walk: Vec<String> = vec![];
     let programs: Vec<Came> = came.iter().zip(&base).map(|(p, base)| {
-        let keys: Vec<String> = p.keys.iter().map(|k| show(k).to_lowercase()).collect();
+        let all: Vec<&Program> = [*p].into_iter().chain(packed_in.iter().filter(|(k, _)| *k == p.keys).map(|x| x.1)).collect();
+        let keys: Vec<String> = all.iter().flat_map(|p| &p.keys).map(|k| show(k).to_lowercase()).collect();
         let who = Who::light(p);
         // Only worked out: others may live there, too.
-        let mut homes: Vec<String> = p.home.iter().filter(|_| !who.guessed).map(|h| show(h).trim_end_matches('\\').to_lowercase()).collect();
+        let mut homes: Vec<String> = all.iter().filter(|p| !Who::light(p).guessed).filter_map(|p| p.home.as_ref()).map(|h| show(h).trim_end_matches('\\').to_lowercase()).collect();
         // A package says where it put its files.
-        if matches!(p.from, crate::From::Msi(_)) {
+        if all.iter().any(|p| matches!(p.from, crate::From::Msi(_))) {
             for c in keys.iter().filter_map(|k| k.rsplit('\\').next()).filter(|c| c.len() == 38) {
                 homes.extend(rules::part_folders(&things, &rules::packed(c), &fresh));
             }
         }
         homes.extend(homes.clone().iter().filter_map(|h| real(h)));
-        homes.retain(|h| !h.is_empty() && since(p, h) && (fresh(h) || real(h).is_some_and(|r| fresh(&r))) && !h.contains(r"\start menu\") && !crate::watch::windows_books(h));
+        homes.retain(|h| !h.is_empty() && since(p, h) && real(h).map_or_else(|| fresh(h), |r| fresh(&r)) && !filled(p, h) && !h.contains(r"\start menu\") && !crate::watch::windows_books(h));
         walk.extend(homes.iter().cloned());
         // Its list says which folder was made for it. What an update puts there is its own too.
         if let Some(Some(r)) = base {
@@ -267,10 +281,11 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
                 let p = d.join(e.file_name());
                 let s = p.to_string_lossy().into_owned();
                 // The journal knows everything since then, but not this, and it's older: its folder was only moved or renamed.
-                let moved = || log.whole(h.chars().next().unwrap_or('?').to_ascii_uppercase(), from) && e.metadata().is_ok_and(|m| { use std::os::windows::fs::MetadataExt; m.creation_time() < from });
+                let whole = log.whole(h.chars().next().unwrap_or('?').to_ascii_uppercase(), from);
+                let moved = || whole && e.metadata().is_ok_and(|m| { use std::os::windows::fs::MetadataExt; m.creation_time() < from });
                 let had = things.len();
                 put(t.is_dir(), s.clone(), &mut things);
-                if things.len() > had && moved() { older.insert(s.to_lowercase()); }
+                if things.len() > had { if moved() { older.insert(s.to_lowercase()); } else if !whole { carried.insert(s.to_lowercase()); } }
                 if t.is_dir() && !t.is_symlink() { todo.push(p); }
             }
         }
@@ -287,11 +302,13 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         // What looks like the person's and was made after its setup, or beside an update, isn't certain.
         let late = entry_time(p).unwrap_or(from + 60 * SECOND) + 60 * SECOND;
         let update = base.is_some() || there(p);
+        // What its list knew already is its own, also if it was replaced.
+        let its: HashSet<String> = base.iter().flat_map(|r| &r.entries).filter(|e| e.new && e.sure == Sure::Certain).map(|e| e.path.to_lowercase()).collect();
         let yours = |t: &Thing| {
             use crate::find::look::{cat, Cat};
             let l = t.path.to_lowercase();
             let top = roots.iter().chain(&programs[n].homes).filter(|r| l.strip_prefix(r.as_str()).is_some_and(|x| x.starts_with('\\'))).map(|r| r.len() + 1).max().unwrap_or(0);
-            let born = || std::fs::metadata(photo::long(Path::new(&t.path))).is_ok_and(|m| { use std::os::windows::fs::MetadataExt; m.creation_time() > late });
+            let born = || std::fs::metadata(photo::long(Path::new(&t.path))).is_ok_and(|m| { use std::os::windows::fs::MetadataExt; let c = m.creation_time(); c > late || c < from && (update || carried.contains(&l)) && !its.contains(&l) });
             t.what == What::File && match cat(l.get(top..).unwrap_or(&l), false) { Cat::Personal => update || born(), Cat::Other => born(), _ => false }
         };
         let mut entries: Vec<Entry> = things.iter().zip(&says).filter_map(|(t, s)| {
@@ -316,6 +333,20 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         Some(Record { setup: setup_of(p, setups, came.len()), start: seconds(from), end: now(), lost: !whole as u32, keys, entries, name: p.name.clone(), auto: if unseen { Auto::Later } else { Auto::Seen }, adds, ..Record::default() })
     }).collect();
     (out, lost)
+}
+/// Which other packages have the same parts, as Windows' installer wrote it down before. Then a new file can be as much theirs.
+fn others_parts(things: &[Thing]) -> Vec<Thing> {
+    let here: HashSet<String> = things.iter().filter(|t| t.what == What::Value).map(|t| t.path.to_lowercase()).collect();
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for t in things.iter().filter(|t| t.what == What::Value) {
+        let Some((key, _)) = t.path.split_once('|') else { continue };
+        let low = key.to_lowercase();
+        if !low.contains(r"\installer\userdata\") || !low.contains(r"\components\") || !seen.insert(low) { continue; }
+        let Ok(k) = shimatsu_core::reg::Key::open(None, &w(key), shimatsu_core::reg::Rights { admin: false }, false) else { continue };
+        for n in k.value_names().unwrap_or_default() { let p = format!("{key}|{}", show(&n)); if !here.contains(&p.to_lowercase()) { out.push(Thing::new(What::Value, &p, &t.text)); } }
+    }
+    out
 }
 /// Where programs put their folders, in small letters.
 fn places() -> Vec<String> {
@@ -400,3 +431,6 @@ mod always_tests;
 #[cfg(test)]
 #[path = "homes_tests.rs"]
 mod homes_tests;
+#[cfg(test)]
+#[path = "merge_tests.rs"]
+mod merge_tests;

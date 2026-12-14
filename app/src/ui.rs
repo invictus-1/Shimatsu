@@ -1999,7 +1999,7 @@ impl App {
         let by = f.y + (f.h - self.p(36.0)) / 2;
         // Its program went some other way since: what the list names may be in use by a newer one.
         let back = if wd.program.is_some() { "Uninstall it" } else if !wd.rec.keys.is_empty() { "Show what's left" } else { "Take it all back" };
-        let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, back, Act::TakeBack), (true, None, "Keep it", Act::KeepIt)]);
+        let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, back, Act::TakeBack), (true, None, if auto { "Back" } else { "Keep it" }, Act::KeepIt)]);
         self.foot_text(f, left, &format!("{} {} noted", commas(wd.rec.certain()), if wd.rec.certain() == 1 { "thing" } else { "things" }), &format!(", {}", size(wd.bytes)), "");
         // The pane: the thing picked, or else what runs by itself.
         if let Some(it) = self.wsel.and_then(|i| self.witems.get(i)).cloned() {
