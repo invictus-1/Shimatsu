@@ -5,6 +5,7 @@
 //! like, so that removing the program later knows it for certain and can tell what changed since.
 //! Only reads, apart from its own list in Shimatsu's folder.
 pub mod always;
+pub mod journal;
 pub mod photo;
 pub mod trace;
 

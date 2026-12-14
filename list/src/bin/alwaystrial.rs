@@ -4,7 +4,7 @@
 //! `time <hands> [calm]` only reads, keeps nothing and prints numbers, no names.
 //! `look <hands> [calm]` takes the first list, or compares with the last one. `wait <log>` sleeps until a program comes.
 use shimatsu_core::World;
-use shimatsu_list::watch::{always::{self, *}, Sure};
+use shimatsu_list::watch::{always::{self, *}, journal::Journal, Sure};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{Foundation::FILETIME, System::{ProcessStatus::*, Threading::*}};
 
@@ -22,7 +22,7 @@ fn used() -> (f64, usize, usize) {
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let word = |i: usize| a.get(i).map_or("", |s| s.as_str());
-    if word(0) != "time" && std::env::var("USERNAME").as_deref() != Ok("WDAGUtilityAccount") { println!("This only runs inside Windows Sandbox."); return; }
+    if !["time", "jtime", "registry"].contains(&word(0)) && std::env::var("USERNAME").as_deref() != Ok("WDAGUtilityAccount") { println!("This only runs inside Windows Sandbox."); return; }
     let hands = word(1).parse().unwrap_or(2);
     if a.iter().any(|w| w == "calm") { CALM.store(true, std::sync::atomic::Ordering::Relaxed); }
     let t = World::here().unwrap();
@@ -93,6 +93,34 @@ fn main() {
                 last = before;
             }
         }
+        // `jmark <file>`: where the journal is now. `jread <file> <out>`: what was made since, with the paths written down.
+        "jmark" => match Journal::open('C') { Ok(j) => { println!("{:?}", j.about); std::fs::write(word(1), format!("{} {}", j.about.id, j.about.next)).unwrap(); } Err(e) => println!("{e}") },
+        "jread" => {
+            let m = std::fs::read_to_string(word(1)).unwrap();
+            let (id, at) = m.split_once(' ').unwrap();
+            let i = Instant::now();
+            match Journal::open('C').and_then(|j| if j.about.id.to_string() != id { Err("another journal".into()) } else if at.parse::<i64>().unwrap() < j.about.first { Err("it doesn't go back that far".into()) } else { j.since(at.parse().unwrap()) }) {
+                Ok((v, t)) => {
+                    let (cpu, _, peak) = used();
+                    println!("{} things, {} of them moved, {t:?}, {:.2} s, {cpu:.2} s of one processor, {peak} MB at most", v.len(), v.iter().filter(|m| m.moved).count(), i.elapsed().as_secs_f32());
+                    std::fs::write(word(2), v.iter().map(|m| format!("{}\t{}\t{}\n", if m.folder { 'D' } else { 'F' }, m.path, m.moved as u8)).collect::<String>()).unwrap();
+                }
+                Err(e) => println!("{e}"),
+            }
+        }
+        // Only reads and prints numbers: how far back the journal goes, and how long reading it takes.
+        "jtime" => match Journal::open('C') {
+            Err(e) => println!("{e}"),
+            Ok(j) => for minutes in [0u64, 30] {
+                let i = Instant::now();
+                let (start, time) = (j.about.first.max(j.about.lowest), windows_now() - minutes * 60 * SECOND);
+                match j.from(start, time) {
+                    Err(e) => println!("{e}"),
+                    Ok((v, t)) => { let (cpu, _, peak) = used(); println!("journal of {} MB, {} changes, goes back {:.1} hours; made in the last {minutes} minutes: {} things, {} not found; {:.2} s, {cpu:.1} s of one processor, {peak} MB at most", j.about.size >> 20, t.records, (windows_now() - t.oldest) as f64 / 3.6e10, v.len(), t.lost, i.elapsed().as_secs_f32()); }
+                }
+            },
+        },
+        "registry" => { let i = Instant::now(); let l = always::registry_only(&t.sid, None, hands); let (cpu, _, peak) = used(); println!("registry, {hands} hands: {:.1} s, {cpu:.1} s of one processor, {} things, {peak} MB at most", i.elapsed().as_secs_f32(), l.prints.len()); }
         "bell" => { let mut b = Bell::new(); println!("ready"); for _ in 0..12 { println!("{}", if b.wait(20_000) { "rang" } else { "quiet" }); } }
         _ => println!("time, look, wait or bell"),
     }

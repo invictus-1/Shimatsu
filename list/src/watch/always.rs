@@ -71,6 +71,8 @@ enum Job { Dir(PathBuf, usize), Key(String, u64) }
 pub static CALM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn calm() { use windows_sys::Win32::System::Threading::*; if CALM.load(std::sync::atomic::Ordering::Relaxed) { unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN); } } }
 
+/// Only the registry, without the files.
+pub fn registry_only(sid: &str, base: Option<&Base>, hands: usize) -> Look { walk(photo::keys(sid).into_iter().map(|k| Job::Key(k, 0)).collect(), base, hands) }
 /// Looks at the same places as a photo, but keeps only fingerprints, and names only of what is new.
 pub fn look(sid: &str, base: Option<&Base>, hands: usize) -> Look {
     let mut first: Vec<Job> = photo::places().into_iter().map(|(p, d)| Job::Dir(p, d)).collect();
