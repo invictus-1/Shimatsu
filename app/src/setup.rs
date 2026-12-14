@@ -98,6 +98,20 @@ fn version_there() -> String {
     unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, wide(ENTRY).as_ptr(), w!("DisplayVersion"), RRF_RT_REG_SZ, null_mut(), b.as_mut_ptr() as _, &mut n); }
     text(&b)
 }
+/// What became of the installed Shimatsu while an earlier start of it still runs, as the part in the tray may: somebody
+/// else at this PC, or a program that installs for everyone, can't close it there.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Now { Same, Gone, /// Another version that has such a part too.
+    Other, /// One from before there was such a part. Asked for it, that one would open its window, also at each sign-in.
+    Before }
+/// `born`: the version that was installed when that start began.
+pub fn now(born: &str) -> Now { now_of(born, is_installed() || key_there(ENTRY), &version_there()) }
+pub fn version_now() -> String { version_there() }
+fn now_of(born: &str, there: bool, v: &str) -> Now {
+    if !there { return Now::Gone; }
+    let mut n = v.split('.').map(|n| n.parse::<u32>().ok());
+    match (n.next().flatten(), n.next().flatten()) { (Some(a), Some(b)) if v != born => if (a, b) < (1, 1) { Now::Before } else { Now::Other }, _ => Now::Same }
+}
 pub fn open_window() -> HWND { unsafe { FindWindowW(crate::CLASS, null()) } }
 
 // ---- the work, as administrator ----
@@ -126,24 +140,6 @@ fn patient(mut f: impl FnMut() -> std::io::Result<()>) -> bool {
     false
 }
 fn at_restart(p: &Path) { unsafe { MoveFileExW(wide(&p.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT); } }
-/// The file that is running, held so that nobody can put another in its place before we copy it. With administrator
-/// rights that matters: it lies in a folder any program may write to. None if somebody already has.
-fn hold() -> Option<(PathBuf, HANDLE)> {
-    #[link(name = "ntdll")]
-    extern "system" { fn NtQueryInformationProcess(p: HANDLE, class: i32, out: *mut c_void, len: u32, used: *mut u32) -> i32; }
-    let exe = std::env::current_exe().ok()?;
-    unsafe {
-        let h = CreateFileW(wide(&exe.to_string_lossy()).as_ptr(), GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ, null(), OPEN_EXISTING, 0, null_mut());
-        if h == INVALID_HANDLE_VALUE { return None; }
-        const IMAGE_FILE_MAPPING: i32 = 44;
-        if NtQueryInformationProcess(GetCurrentProcess(), IMAGE_FILE_MAPPING, &h as *const _ as *mut _, size_of::<HANDLE>() as u32, null_mut()) != 0 { return None; }
-        let mut b = [0u16; 1024];
-        let n = GetFinalPathNameByHandleW(h, b.as_mut_ptr(), 1024, 0) as usize;
-        if n == 0 || n >= 1024 { return None; }
-        let p = text(&b);
-        Some((PathBuf::from(p.strip_prefix(r"\\?\").filter(|p| !p.starts_with("UNC")).unwrap_or(&p)), h))
-    }
-}
 /// Runs the copy for a moment, hidden, to see that Windows and the antivirus let it.
 fn runs(p: &Path) -> bool {
     shimatsu_remove::run::no_boxes();
@@ -182,7 +178,7 @@ fn install(h: HWND, desktop: bool, menus: bool) -> u32 {
     tray::close();
     let here = std::env::current_exe().is_ok_and(|e| same(&e, &exe));
     if !here {
-        let Some((me, held)) = hold() else { return COPY };
+        let Some((me, held)) = shimatsu_remove::run::hold() else { return COPY };
         let done = copy(&me, &exe, runs);
         unsafe { CloseHandle(held); }
         if done != DONE { return done; }
@@ -319,7 +315,8 @@ fn link(at: &Path, exe: &Path) -> bool {
 /// each choice 0 or 1, and the one that only proves the file can run.
 pub fn from_args(a: &[String]) -> Option<u32> {
     if a.get(1).is_some_and(|a| a == PROVE) { return Some(YES); }
-    if a.get(1).is_some_and(|a| a == FORGET) { return Some(forget_after(a.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0) as HWND)); }
+    if a.get(1).is_some_and(|a| a == LEAVE) { return Some(forget_after(a.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0) as HWND, leave)); }
+    if a.get(1).is_some_and(|a| a == FORGET) { return Some(forget_after(a.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0) as HWND, forget)); }
     let first = a.get(1).filter(|a| *a == "--install" || *a == "--remove")?;
     let n = |k: usize| a.get(k).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
     if !reg::is_admin() { return Some(COPY); }
@@ -330,6 +327,7 @@ pub fn from_args(a: &[String]) -> Option<u32> {
 }
 /// Starts this same file as administrator, after Windows has asked, and waits. None: the person said no.
 fn as_admin(args: &str) -> Option<u32> {
+    if reg::is_admin() { return Some(as_same(args)); }
     let exe = wide(&std::env::current_exe().ok()?.to_string_lossy());
     let args = wide(args);
     unsafe {
@@ -342,6 +340,17 @@ fn as_admin(args: &str) -> Option<u32> {
         CloseHandle(s.hProcess);
         ok.then_some(c)
     }
+}
+/// The same when this window has those rights already: Windows wouldn't ask again. So nothing that the person's other programs
+/// can change may decide what starts now: not how their account opens programs, which the shell would look up, and not
+/// another file put in the place of this one while the window was open.
+fn as_same(args: &str) -> u32 {
+    let Ok(exe) = std::env::current_exe() else { return COPY };
+    // In Program Files nobody can do that, and held there it couldn't be removed.
+    let held = if installed().is_some_and(|i| same(&i, &exe)) { None } else { match shimatsu_remove::run::hold() { None => return COPY, h => h } };
+    let c = std::process::Command::new(held.as_ref().map_or(&exe, |h| &h.0)).args(args.split(' ')).status();
+    if let Some((_, h)) = held { unsafe { CloseHandle(h); } }
+    c.ok().and_then(|c| c.code()).map_or(99, |c| c as u32)
 }
 /// Windows' own list of apps starts an uninstaller with administrator rights already. The person's own box is never opened with
 /// those, so this same file is started once more with the rights the person usually has: the ones their desktop runs with.
@@ -377,13 +386,15 @@ fn as_person(exe: &Path, args: &str) -> Option<Person> {
     }
 }
 const FORGET: &str = "--forget";
-/// Waits until Shimatsu is really gone, and only then empties the box. Not without the window that asked for it: if that goes
+/// The same start when the box and the settings stay. Its own word: 1.0.0 only knows the other, and would empty the box.
+const LEAVE: &str = "--leave";
+/// Waits until Shimatsu is really gone, and only then empties the box, or does `what` else was asked. Not without the window that asked for it: if that goes
 /// first, nothing was decided.
-fn forget_after(h: HWND) -> u32 {
+fn forget_after(h: HWND, what: fn() -> bool) -> u32 {
     let asked = || unsafe { let mut c = [0u16; 32]; let n = GetClassNameW(h, c.as_mut_ptr(), 32); n > 0 && String::from_utf16_lossy(&c[..n as usize]) == "ShimatsuSetup" };
     loop {
         if !asked() { return BOX; }
-        if !is_installed() { return if forget() { DONE } else { BOX }; }
+        if !is_installed() { return if what() { DONE } else { BOX }; }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -433,13 +444,16 @@ fn after() {
     let Some(e) = installed() else { return };
     if is_installed() {
         // Only a version that knows this part can have had it on.
-        if !RAN.load(std::sync::atomic::Ordering::Relaxed) && !tray::entered() { return; }
+        // Windows got no OK, or it doesn't answer: it's still there.
+        if tray::runs() || !RAN.load(std::sync::atomic::Ordering::Relaxed) && !tray::entered() { return; }
         if reg::raised() { std::mem::forget(as_person(&e, tray::ALWAYS)); } else { let _ = std::process::Command::new(e).arg(tray::ALWAYS).spawn(); }
         return;
     }
     tray::no_entry();
     take_out(&shimatsu_list::watch::always::folder(), &shimatsu_list::watch::keep::FILES);
 }
+/// What goes in any case, when another account's administrator did the rest: that account's folders aren't the person's.
+fn leave() -> bool { after(); forget_problems() }
 /// What's the person's own and needs no administrator: their box, settings and lists.
 fn forget() -> bool {
     let home = live::own_box();
@@ -532,7 +546,7 @@ impl Setup {
         self.go(if code == Some(DONE) { Screen::Done } else { Screen::Failed });
         let list = code != Some(DONE) || self.mode != Mode::Remove || forget_problems();
         let person = self.person.take();
-        if code == Some(DONE) && self.mode == Mode::Remove && self.data && !person.map_or_else(forget, |p| p.wait() == Some(DONE)) { self.said = "Shimatsu is gone, but not all of your own box could be emptied. It's in %LOCALAPPDATA%\\Shimatsu.".into(); }
+        if code == Some(DONE) && self.mode == Mode::Remove && !person.map_or_else(|| !self.data || forget(), |p| p.wait() == Some(DONE) || !self.data) { self.said = "Shimatsu is gone, but not all of your own box could be emptied. It's in %LOCALAPPDATA%\\Shimatsu.".into(); }
         else if !list { self.said = "Shimatsu is gone, but another program is using its list of problems, so that's still there. You can delete it yourself: %LOCALAPPDATA%\\Shimatsu\\Problems.".into(); }
     }
     /// Comes in from the right, the `n`th a little after the one before: how far it still has to go.
@@ -643,7 +657,7 @@ impl Setup {
         let (say, gap) = (self.slide(1), self.a.p(22.0));
         match (self.screen, self.mode) {
             (Screen::Ask, Mode::Install) => {
-                y += self.a.para(x + say, y, w, "Removes programs and what they leave behind. It goes into Program Files, so Windows asks once for an administrator's OK. Nothing of it runs in the background.", F::Say, t.ink, 1.5) + gap;
+                y += self.a.para(x + say, y, w, "Removes programs and what they leave behind. It goes into Program Files, so Windows asks once for an administrator's OK. Nothing of it runs in the background unless you turn that on.", F::Say, t.ink, 1.5) + gap;
                 let (d, m) = (self.slide(2), self.slide(3));
                 y += self.choice(x + d, y, w, 0, "A shortcut on the desktop", "The Start menu always gets one.", DESKTOP);
                 self.choice(x + m, y, w, 1, "Entries in File Explorer's right-click menu", "\u{201c}Install with Shimatsu\u{201d} on setups, \u{201c}Remove with Shimatsu\u{201d} on shortcuts. On Windows 11 they're under \u{201c}Show more options\u{201d}.", MENU);
@@ -651,7 +665,7 @@ impl Setup {
             (Screen::Ask, Mode::Remove) => {
                 y += self.a.para(x + say, y, w, "The program, its shortcuts and its entries in the right-click menu go. Windows asks for an administrator's OK.", F::Say, t.ink, 1.5) + gap;
                 let d = self.slide(2);
-                self.choice(x + d, y, w, 2, "Also empty the box and forget my settings", "This deletes for good what Shimatsu took away and still keeps for you. Leave it off and the box stays: install Shimatsu again and you can still undo.", DATA);
+                self.choice(x + d, y, w, 2, "Also empty the box and forget my settings", "This deletes for good all that's in the box, also what others at this PC removed, and the lists of what programs brought. Leave it off and all that stays: install Shimatsu again and you can still undo.", DATA);
             }
             (Screen::Work, m) => {
                 let steps = if m == Mode::Install { ["Copy the program", "Make the shortcuts", "Add to the right-click menu", "Add to Installed apps"] } else { [if self.data { "Empty the box" } else { "Close Shimatsu" }, "Take away shortcuts and menu entries", "Remove the program", "Take it out of Installed apps"] };
@@ -736,7 +750,7 @@ fn begin(h: HWND, s: &mut Setup) {
     (s.step, s.shown, s.end) = (0, 0.0, None);
     s.go(Screen::Work);
     s.said.clear();
-    s.person = if s.mode == Mode::Remove && s.data && reg::raised() { installed().and_then(|e| as_person(&e, &format!("{FORGET} {to}"))) } else { None };
+    s.person = if s.mode != Mode::Remove || !reg::raised() { None } else if s.data { installed().and_then(|e| as_person(&e, &format!("{FORGET} {to}"))) } else { std::env::current_exe().ok().and_then(|e| as_person(&e, &format!("{LEAVE} {to}"))) };
     let (tx, rx) = mpsc::channel();
     RESULT.with(|r| *r.borrow_mut() = Some(rx));
     std::thread::spawn(move || { let _ = tx.send(as_admin(&args)); unsafe { PostMessageW(to as HWND, WM_END, 0, 0); } });
@@ -1068,5 +1082,24 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "nothing of it stays behind");
         std::fs::remove_dir_all(d).unwrap();
+    }
+    /// With administrator rights the same file is started again without a question. Nobody may have swapped it.
+    #[test]
+    fn a_running_setup_can_not_be_swapped_while_it_is_held() {
+        let exe = std::env::current_exe().unwrap();
+        let aside = exe.with_extension("aside");
+        std::fs::rename(&exe, &aside).expect("Windows lets a running file be renamed, so another can take its place");
+        std::fs::rename(&aside, &exe).unwrap();
+        let (p, h) = shimatsu_remove::run::hold().unwrap();
+        assert!(same(&p, &exe) && std::fs::rename(&exe, &aside).is_err());
+        assert!(std::process::Command::new(&p).arg("--list").stdout(std::process::Stdio::null()).status().unwrap().success(), "held, it can still be started");
+        unsafe { CloseHandle(h); }
+    }
+    #[test]
+    fn the_tray_part_sees_what_became_of_shimatsu() {
+        for (born, there, v, want) in [
+            ("1.1.0", true, "1.1.0", Now::Same), ("1.1.0", true, "1.0.0", Now::Before), ("1.1.0", true, "1.2.0", Now::Other), ("1.10.0", true, "1.9.3", Now::Other),
+            ("1.1.0", false, "", Now::Gone), ("1.1.0", true, "", Now::Same), ("1.1.0", true, "new", Now::Same),
+        ] { assert_eq!(now_of(born, there, v), want, "{born} {there} {v}"); }
     }
 }

@@ -92,12 +92,21 @@ impl Helper {
         let mut t = [0u8; 16];
         if getrandom(&mut t).is_err() { return Err("No random number for the pipe.".into()); }
         let token: String = t.iter().map(|b| format!("{b:02x}")).collect();
-        let args = wide(&format!("--helper {} {token} {}", std::process::id(), erase.iter().filter(|i| is_id(i)).take(MOST).cloned().collect::<Vec<_>>().join(",")));
+        let line = format!("--helper {} {token} {}", std::process::id(), erase.iter().filter(|i| is_id(i)).take(MOST).cloned().collect::<Vec<_>>().join(","));
+        let args = wide(&line);
         let (file, verb) = (wide(&exe.to_string_lossy()), wide("runas"));
         unsafe {
             let mut s: SHELLEXECUTEINFOW = std::mem::zeroed();
             (s.cbSize, s.fMask, s.lpVerb, s.lpFile, s.lpParameters, s.nShow) = (size_of::<SHELLEXECUTEINFOW>() as u32, SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, verb.as_ptr(), file.as_ptr(), args.as_ptr(), SW_HIDE);
-            if ShellExecuteExW(&mut s) == 0 || s.hProcess.is_null() {
+            // A window that has those rights already: Windows wouldn't ask. So nothing that other programs can change may decide
+            // what starts: not how the account opens programs, and not another file put in this one's place meanwhile.
+            if shimatsu_core::reg::is_admin() {
+                use std::os::windows::io::IntoRawHandle;
+                let Some((exe, held)) = crate::run::hold() else { return Err("The helper didn't start.".into()) };
+                let child = std::process::Command::new(exe).args(line.split(' ')).spawn();
+                CloseHandle(held);
+                s.hProcess = child.map_err(|_| "The helper didn't start.".to_string())?.into_raw_handle() as HANDLE;
+            } else if ShellExecuteExW(&mut s) == 0 || s.hProcess.is_null() {
                 return Err(if GetLastError() == ERROR_CANCELLED { "You said no when Windows asked.".into() } else { "The helper didn't start.".into() });
             }
             let id = GetProcessId(s.hProcess);

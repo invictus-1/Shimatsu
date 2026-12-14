@@ -6,7 +6,7 @@
 use crate::{problem_list::Problem, problems, setup, wide};
 use shimatsu_core::reg;
 use shimatsu_list::watch::keep::{self, Said};
-use std::{path::PathBuf, process::Command, ptr::{null, null_mut}, sync::{atomic::{AtomicIsize, AtomicU32, Ordering::Relaxed}, Mutex}, thread::JoinHandle, time::{Duration, Instant}};
+use std::{path::PathBuf, process::Command, ptr::{null, null_mut}, sync::{atomic::{AtomicIsize, AtomicU32, Ordering::Relaxed}, Mutex, OnceLock}, thread::JoinHandle, time::{Duration, Instant}};
 use windows_sys::{core::w, Win32::{Foundation::*, Graphics::Gdi::*, System::{LibraryLoader::GetModuleHandleW, Registry::*, Threading::CreateMutexW}, UI::{Shell::*, WindowsAndMessaging::*}}};
 
 pub const CLASS: *const u16 = w!("ShimatsuTray");
@@ -26,6 +26,8 @@ const WM_OFF: u32 = WM_APP + 2;
 /// The worker has noted something.
 const WM_TELL: u32 = WM_APP + 3;
 const RETRY: usize = 1;
+/// Is the installed Shimatsu still the one this belongs to? Asked once a minute, and before its file is started.
+const CHECK: usize = 2;
 const OPEN: usize = 1;
 const PAUSE: usize = 2;
 const OFF: usize = 3;
@@ -147,6 +149,21 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static ICONS: [AtomicIsize; 2] = [AtomicIsize::new(0), AtomicIsize::new(0)];
 static TASKBAR: AtomicU32 = AtomicU32::new(0);
+/// The version that was installed when this began.
+static BORN: OnceLock<String> = OnceLock::new();
+fn now() -> setup::Now { setup::now(BORN.get_or_init(setup::version_now)) }
+/// Removed, or replaced, by somebody who couldn't close this: another person at this PC, or a program that installs for
+/// everyone. Without this the icon would stay, and the new file be started with words it may not know.
+unsafe fn check(h: HWND) {
+    let to = match now() {
+        setup::Now::Same => return,
+        setup::Now::Gone | setup::Now::Before => { no_entry(); WM_OFF }
+        // The new one waits until this one is gone.
+        setup::Now::Other => { if let Ok(e) = std::env::current_exe() { let _ = Command::new(e).arg(ALWAYS).spawn(); } WM_CLOSE }
+    };
+    KillTimer(h, CHECK);
+    PostMessageW(h, to, 0, 0);
+}
 
 /// One for each signed-in person, until it ends. Turned off and on again at once, the old one may need a moment to go.
 unsafe fn alone() -> bool {
@@ -161,7 +178,9 @@ unsafe fn alone() -> bool {
     false
 }
 pub fn stay() {
-    if reg::raised() || !entered() { return; }
+    // Windows doesn't start what the person switched off in its list. An update doesn't either.
+    if reg::raised() || !is_on() { return; }
+    now();
     shimatsu_remove::run::no_boxes_ever();
     // Not in the folder it was started from: that may be on a stick somebody wants to take out.
     if let Some(w) = std::env::var_os("SystemRoot") { let _ = std::env::set_current_dir(w); }
@@ -177,10 +196,11 @@ pub fn stay() {
         // Never shown. An ordinary window all the same: only those are told when the taskbar starts anew or Windows shuts down.
         let h = CreateWindowExW(0, CLASS, w!("Shimatsu"), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
         // Turned off while this waited for the one before it to go.
-        if h.is_null() || !entered() { return; }
+        if h.is_null() || !is_on() { return; }
         WINDOW.store(h as isize, Relaxed);
         keep::PAUSE.store(keep::paused(), Relaxed);
         put_icon(h, true);
+        SetTimer(h, CHECK, 60_000, None);
         *THREAD.lock().unwrap() = std::thread::Builder::new().stack_size(512 << 10).spawn(watch).ok();
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 { TranslateMessage(&msg); DispatchMessageW(&msg); }
@@ -189,7 +209,10 @@ pub fn stay() {
 fn watch() {
     let exe = std::env::current_exe().unwrap_or_default();
     keep::run(&keep::Hands {
-        help: &|what, told| keep::ask(&exe, &[LOOK, what], told),
+        help: &|what, told| {
+            if now() != setup::Now::Same { unsafe { PostMessageW(WINDOW.load(Relaxed) as HWND, WM_TIMER, CHECK, 0); } return None; }
+            keep::ask(&exe, &[LOOK, what], told)
+        },
         busy: &|| unsafe {
             let (h, mut busy) = (setup::open_window(), 0usize);
             !h.is_null() && SendMessageTimeoutW(h, setup::WM_BUSY, 0, 0, SMTO_ABORTIFHUNG, 2000, &mut busy) != 0 && busy == 1
@@ -320,8 +343,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_COMMAND if matches!(wp, OPEN | PAUSE | OFF) => { choose(h, wp); return 0; }
         WM_TIMER if wp == RETRY => { put_icon(h, true); return 0; }
+        WM_TIMER if wp == CHECK => { check(h); return 0; }
         WM_TELL => { tell(h); return 0; }
-        WM_OFF => { stop(); keep::forget(); DestroyWindow(h); return 0; }
+        // Shimatsu's folder only goes if nothing else is in it.
+        WM_OFF => { stop(); keep::forget(); let _ = shimatsu_list::watch::always::folder().parent().map(std::fs::remove_dir); DestroyWindow(h); return 0; }
         // Windows shuts down or signs out, or Shimatsu is being updated.
         WM_ENDSESSION => { if wp != 0 { stop(); DestroyWindow(h); } return 0; }
         WM_DESTROY => { stop(); drop_icon(h); PostQuitMessage(0); return 0; }

@@ -49,6 +49,26 @@ pub fn no_boxes() {
     unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, null_mut()); }
 }
 
+/// The file that is running, held so that nobody can put another in its place before it is copied or
+/// started again. With administrator rights that matters: it lies in a folder any program may write to. None if somebody already has.
+pub fn hold() -> Option<(std::path::PathBuf, HANDLE)> {
+    use std::{ffi::c_void, path::PathBuf, ptr::null};
+    use windows_sys::Win32::{Storage::FileSystem::*, System::Threading::GetCurrentProcess};
+    #[link(name = "ntdll")]
+    extern "system" { fn NtQueryInformationProcess(p: HANDLE, class: i32, out: *mut c_void, len: u32, used: *mut u32) -> i32; }
+    let exe = std::env::current_exe().ok()?;
+    unsafe {
+        let h = CreateFileW(wide(&exe.to_string_lossy()).as_ptr(), GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ, null(), OPEN_EXISTING, 0, null_mut());
+        if h == INVALID_HANDLE_VALUE { return None; }
+        const IMAGE_FILE_MAPPING: i32 = 44;
+        if NtQueryInformationProcess(GetCurrentProcess(), IMAGE_FILE_MAPPING, &h as *const _ as *mut _, size_of::<HANDLE>() as u32, null_mut()) != 0 { return None; }
+        let mut b = [0u16; 1024];
+        let n = GetFinalPathNameByHandleW(h, b.as_mut_ptr(), 1024, 0) as usize;
+        if n == 0 || n >= 1024 { return None; }
+        let p = String::from_utf16_lossy(&b[..n]);
+        Some((PathBuf::from(p.strip_prefix(r"\\?\").filter(|p| !p.starts_with("UNC")).unwrap_or(&p)), h))
+    }
+}
 /// The same for everything this start does and starts, for the parts nobody sees.
 pub fn no_boxes_ever() {
     use windows_sys::Win32::System::Diagnostics::Debug::{SetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX};

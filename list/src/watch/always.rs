@@ -32,7 +32,7 @@ pub fn marks(list: &[Program]) -> Vec<(String, String)> {
 
 /// Lies where setups lie: in the folder for temporary files, or in Downloads itself or one folder further.
 fn unpacked(low: &str) -> bool {
-    (low.contains(r"\appdata\local\temp\") || low.rsplit_once(r"\downloads\").is_some_and(|(_, rest)| rest.matches('\\').count() < 2))
+    low.contains(r"\appdata\local\temp\") || low.rsplit_once(r"\downloads\").is_some_and(|(_, rest)| rest.matches('\\').count() < 2)
 }
 /// What a programmer's tools build and start all day, also under names like "x-setup.exe".
 fn built(low: &str) -> bool { [r"\debug\build\", r"\debug\deps\", r"\release\build\", r"\release\deps\", r"\target\debug\", r"\target\release\", r"\node_modules\"].iter().any(|w| low.contains(w)) }
