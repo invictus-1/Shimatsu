@@ -428,10 +428,12 @@ impl App {
                 News::Watching(w) => self.watching = Some(w),
                 // Asked for, but the person went on to something else meanwhile. While a program is being removed, its
                 // questions are on the other pages, and nobody could get back to them.
-                News::Watched(w) if self.watching.is_none() && self.opening.as_ref() != Some(&w.rec.file) => {}
+                // A setup being watched now is not what it's about, either: that one's result comes after its second photo.
+                News::Watched(w) if !matches!(self.watching, Some(Watching::Photo(false))) && self.opening.as_ref() != Some(&w.rec.file) => {}
                 News::Watched(w) => {
                     self.opening = None;
-                    self.notice = None;
+                    // What was said about a watch that just ended stays: its list couldn't be kept.
+                    if self.watching.is_none() { self.notice = None; }
                     // What runs by itself may have a switch there.
                     self.ask(Ask::Startup);
                     let name = w.program.as_ref().map_or_else(|| w.rec.setup_name(), |p| p.name.clone());
@@ -707,14 +709,14 @@ impl App {
                 match w.program.as_ref().map(|p| (p, self.real.iter().position(|r| r.keys == p.keys && r.from == p.from))) {
                     // Other programs need it: not here either, as on the Programs page.
                     Some((p, Some(i))) if self.progs.iter().any(|q| q.real == Some(i) && !Self::tickable(q)) => self.notice = Some(format!("Other programs need {}, so it stays.", p.name)),
-                    Some((_, Some(i))) => { self.watched = None; self.begin(vec![format!("#{i}")]); }
+                    Some((_, Some(i))) => { self.watched = None; self.opening = None; self.begin(vec![format!("#{i}")]); }
                     // Installed, but not in the list. Never by force: its own uninstaller goes first.
                     Some((p, None)) if p.hidden.is_some() => self.notice = Some(format!("Windows' own list leaves {} out, so it stays.", p.name)),
-                    Some((p, None)) => { self.notice = Some(format!("Shimatsu's list doesn't have {} yet. Wait a moment, then press it again.", p.name)); self.ask(Ask::List); }
+                    Some((p, None)) => { self.notice = Some(format!("Shimatsu's list doesn't have {} yet. Wait a moment, then press it again.", p.name)); self.ask(Ask::List); self.open_list(w.rec.file.clone()); }
                     None => { self.watched = None; self.round = vec![w.rec.setup_name()]; self.stage = Some(Stage::Finding("Looking at what it brought".into())); self.ask(Ask::TakeBack(w.rec.file.clone())); }
                 }
             }
-            Act::KeepIt if self.is_live() => { self.watched = None; self.witems.clear(); self.wsel = None; self.scroll = 0.0; }
+            Act::KeepIt if self.is_live() => { self.watched = None; self.opening = None; self.witems.clear(); self.wsel = None; self.scroll = 0.0; }
             Act::TakeBack | Act::KeepIt | Act::Setup(_) | Act::Nothing | Act::No => {}
         }
     }

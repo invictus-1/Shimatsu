@@ -11,10 +11,11 @@ Please report vulnerabilities privately through the repository's **Security > Re
 - **The helper doesn't trust the window.** It checks the rules itself, refuses to touch antivirus and backup programs, and never quietly starts an uninstaller that another program could have swapped.
 - **Deleting for good needs a new yes.** A running helper can't be told to empty the administrator's box. A new one is started, Windows asks again, and it can delete only the jobs it was started with.
 - **The administrator's box is closed.** Normal accounts can neither read nor change it.
+- **The part that can stay only looks.** Watching by itself is off until somebody turns it on. That part never has administrator rights, refuses to run with them, and writes only its own lists. A list never decides alone what may go: `core` checks its rules all the same.
 - **DLLs come from Windows only,** never from the folder Shimatsu lies in.
 
 ## Not covered
 
 - The portable version: any program you run can change or swap it. The installed one is protected by Program Files.
 - Malware that already has administrator rights.
-- Your own box, settings and history: other programs of your account can change those, as they can your other files. The rules still apply to whatever is in there.
+- Your own box, settings, history and lists: other programs of your account can change those, as they can your other files. The rules still apply to whatever is in there.

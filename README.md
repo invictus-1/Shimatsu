@@ -70,7 +70,17 @@ Right-click a setup and choose **Install with Shimatsu**, or drop it on the wind
 
 ![What a setup did, with two things that start by themselves](docs/watch.png)
 
-It only watches when you start it that way. Nothing of Shimatsu runs in the background.
+### Or watches by itself, if you turn it on
+
+In Settings, set **Watch installations** to **Always**. Then Shimatsu notices new programs without you starting anything, writes down what came with them, and says so in a small message. It's off until you choose it, and nothing of Shimatsu runs in the background before that.
+
+![The Watch page with programs Shimatsu noticed by itself](docs/watch-always.png)
+
+- A small part of Shimatsu starts when you sign in, with an icon beside the clock. Pause it or turn it off there. Task Manager and Shimatsu's own Startup page show it, too.
+- It sleeps until Windows' list of programs changes, and then reads Windows' own notes about which files changed. It has no administrator rights and changes nothing but its own lists.
+- It knows *when* something came and what it belongs to, not which program made it. What it can't prove is marked "Not sure" and never ticked. **Install with Shimatsu** stays the more exact way.
+- It can't look back. For programs you installed before, Shimatsu works as it always did.
+- Only the installed Shimatsu can do this, not the portable one.
 
 ### Says what starts by itself
 
@@ -114,7 +124,9 @@ An uninstaller does things that malware does too: it deletes files, and changes 
 
 ## Your privacy
 
-Shimatsu never goes online by itself. It has no account, no ads and no statistics. The only link is the button to this page.
+Shimatsu never goes online by itself, also when it watches. It has no account, no ads and no statistics. The only link is the button to this page.
+
+The lists of what programs brought stay in Shimatsu's folder on this PC. Remove Shimatsu with **Also empty the box** and they go, too.
 
 Settings, Problems lists what went wrong in Shimatsu. It never contains the names of programs, files or folders, and it's only sent if you copy it yourself.
 

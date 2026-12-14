@@ -321,11 +321,16 @@ unsafe fn menu(h: HWND, x: i32, y: i32) {
     DestroyMenu(m);
     choose(h, c as usize);
 }
+/// Opens the window. Without this part's own error mode: the window would hand it on to every uninstaller and setup it starts.
+fn open(args: &[&str]) {
+    use std::os::windows::process::CommandExt;
+    if let Ok(e) = std::env::current_exe() { let _ = Command::new(e).args(args).creation_flags(windows_sys::Win32::System::Threading::CREATE_DEFAULT_ERROR_MODE).spawn(); }
+}
 unsafe fn choose(h: HWND, c: usize) {
     match c {
         // A double click, or Enter, can say it twice.
         OPEN if OPENED.lock().is_ok_and(|mut o| { let again = o.is_some_and(|o| o.elapsed() < Duration::from_secs(2)); *o = Some(Instant::now()); again }) => {}
-        OPEN => { if let Ok(e) = std::env::current_exe() { let _ = Command::new(e).spawn(); } }
+        OPEN => open(&[]),
         PAUSE => {
             let on = !keep::PAUSE.load(Relaxed);
             // If that can't be written it still counts, until the next sign-in.
@@ -345,13 +350,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             match (lp & 0xffff) as u32 {
                 // A click, or Enter on it.
                 NIN_SELECT | NIN_KEYSELECT => choose(h, OPEN),
-                NIN_BALLOONUSERCLICK => { let f = SAID.lock().map(|s| s.clone()).unwrap_or_default(); if let Ok(e) = std::env::current_exe() { let _ = Command::new(e).args([NOTED, &f]).spawn(); } }
+                NIN_BALLOONUSERCLICK => { let f = SAID.lock().map(|s| s.clone()).unwrap_or_default(); open(&[NOTED, &f]); }
                 WM_CONTEXTMENU => menu(h, wp as i16 as i32, (wp >> 16) as i16 as i32),
                 _ => {}
             }
             return 0;
         }
-        WM_COMMAND if wp == GO => { if keep::PAUSE.load(Relaxed) { choose(h, PAUSE); } return 0; }
+        WM_COMMAND if wp == GO => { if keep::PAUSE.load(Relaxed) { choose(h, PAUSE); } else { let _ = keep::set_paused(false); } return 0; }
         WM_COMMAND if matches!(wp, OPEN | PAUSE | OFF) => { choose(h, wp); return 0; }
         WM_TIMER if wp == RETRY => { put_icon(h, true); return 0; }
         WM_TIMER if wp == CHECK => { check(h); return 0; }

@@ -347,7 +347,9 @@ fn as_admin(args: &str) -> Option<u32> {
 fn as_same(args: &str) -> u32 {
     let Ok(exe) = std::env::current_exe() else { return COPY };
     // In Program Files nobody can do that, and held there it couldn't be removed.
-    let held = if installed().is_some_and(|i| same(&i, &exe)) { None } else { match shimatsu_remove::run::hold() { None => return COPY, h => h } };
+    let Some((real, h)) = shimatsu_remove::run::hold() else { return COPY };
+    // The name Windows gives: started by a short one ("PROGRA~1") it's the same file.
+    let held = if installed().is_some_and(|i| same(&i, &exe) || same(&i, &real)) { unsafe { CloseHandle(h); } None } else { Some((real, h)) };
     let c = std::process::Command::new(held.as_ref().map_or(&exe, |h| &h.0)).args(args.split(' ')).status();
     if let Some((_, h)) = held { unsafe { CloseHandle(h); } }
     c.ok().and_then(|c| c.code()).map_or(99, |c| c as u32)

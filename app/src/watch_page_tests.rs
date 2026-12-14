@@ -216,3 +216,47 @@ fn every_size_and_every_name_can_be_drawn() {
         }
     }
 }
+/// The list of a setup just watched couldn't be kept: the worker says so right before it shows the result.
+#[test]
+fn that_the_list_could_not_be_kept_is_still_said() {
+    let (mut a, _asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.watching = Some(Watching::Photo(false));
+    tell.send(News::Failed("The list couldn't be kept: no room".into())).unwrap();
+    tell.send(News::Watched(shown("Lantern", None))).unwrap();
+    a.news();
+    assert!(a.watched.is_some() && a.notice.is_some());
+}
+/// A list was asked for, and before it came a setup was dropped on the window. The old list isn't that setup's result.
+#[test]
+fn a_late_list_is_not_the_result_of_a_new_watch() {
+    let (mut a, _asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.show_noted("5-0.txt");
+    a.watch_setup(r"C:\made up\setup.exe".into(), String::new());
+    tell.send(News::Watched(shown("Lantern", None))).unwrap();
+    a.news();
+    assert!(a.watched.is_none() && a.busy());
+    a.watching = Some(Watching::Photo(false));
+    tell.send(News::Watched(shown("Kite", None))).unwrap();
+    a.news();
+    assert!(a.watched.is_some() && !a.busy());
+}
+/// The program went some other way while its page was open. "Wait a moment" must not be all that ever comes.
+#[test]
+fn a_program_that_is_gone_meanwhile_does_not_wait_for_ever() {
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.show_noted("5-0.txt");
+    tell.send(News::Watched(shown("Lantern", Some(program("Lantern"))))).unwrap();
+    tell.send(News::Listed(vec![])).unwrap();
+    a.news();
+    let _ = opened(&asked);
+    a.act(Act::TakeBack);
+    assert_eq!(opened(&asked), ["5-0.txt"]);
+    // Back, before it came: then it isn't shown any more.
+    a.act(Act::KeepIt);
+    tell.send(News::Watched(shown("Lantern", None))).unwrap();
+    a.news();
+    assert!(a.watched.is_none());
+}

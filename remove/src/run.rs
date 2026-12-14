@@ -61,12 +61,13 @@ pub fn hold() -> Option<(std::path::PathBuf, HANDLE)> {
         let h = CreateFileW(wide(&exe.to_string_lossy()).as_ptr(), GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ, null(), OPEN_EXISTING, 0, null_mut());
         if h == INVALID_HANDLE_VALUE { return None; }
         const IMAGE_FILE_MAPPING: i32 = 44;
-        if NtQueryInformationProcess(GetCurrentProcess(), IMAGE_FILE_MAPPING, &h as *const _ as *mut _, size_of::<HANDLE>() as u32, null_mut()) != 0 { return None; }
+        if NtQueryInformationProcess(GetCurrentProcess(), IMAGE_FILE_MAPPING, &h as *const _ as *mut _, size_of::<HANDLE>() as u32, null_mut()) != 0 { CloseHandle(h); return None; }
         let mut b = [0u16; 1024];
         let n = GetFinalPathNameByHandleW(h, b.as_mut_ptr(), 1024, 0) as usize;
-        if n == 0 || n >= 1024 { return None; }
+        if n == 0 || n >= 1024 { CloseHandle(h); return None; }
         let p = String::from_utf16_lossy(&b[..n]);
-        Some((PathBuf::from(p.strip_prefix(r"\\?\").filter(|p| !p.starts_with("UNC")).unwrap_or(&p)), h))
+        let plain = p.strip_prefix(r"\\?\UNC\").map(|p| format!(r"\\{p}")).or_else(|| p.strip_prefix(r"\\?\").map(str::to_string)).unwrap_or_else(|| p.clone());
+        Some((PathBuf::from(plain), h))
     }
 }
 /// The same for everything this start does and starts, for the parts nobody sees.
