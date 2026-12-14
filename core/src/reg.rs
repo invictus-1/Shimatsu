@@ -118,6 +118,30 @@ impl Key {
         }
         Ok(out)
     }
+    /// The keys in it, with when each last changed. Cheaper than opening every one to ask.
+    pub fn children_at(&self) -> Res<Vec<(Name, u64)>> {
+        let mut out = vec![];
+        for i in 0.. {
+            match Self::grow(|p, n, need| unsafe { NtEnumerateKey(self.0, i, 0, p, n, need) }) {
+                Ok(b) => out.push((u16s(&b[16..16 + u32at(&b, 12) as usize]), u64::from_le_bytes(b[..8].try_into().unwrap()))),
+                Err(NO_MORE) => break,
+                Err(s) => return Err(why(s)),
+            }
+        }
+        Ok(out)
+    }
+    /// Only the names of its values, not what they say.
+    pub fn value_names(&self) -> Res<Vec<Name>> {
+        let mut out = vec![];
+        for i in 0.. {
+            match Self::grow(|p, n, need| unsafe { NtEnumerateValueKey(self.0, i, 0, p, n, need) }) {
+                Ok(b) => out.push(u16s(&b[12..12 + u32at(&b, 8) as usize])),
+                Err(NO_MORE) => break,
+                Err(s) => return Err(why(s)),
+            }
+        }
+        Ok(out)
+    }
     /// Class name and flags (volatile, link).
     pub fn about(&self) -> Res<(Vec<u16>, u32)> {
         let b = Self::grow(|p, n, need| unsafe { NtQueryKey(self.0, 1, p, n, need) }).map_err(why)?;

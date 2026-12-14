@@ -4,6 +4,7 @@
 //! reporting says which program did what. What the setup brought is written down, with what each thing looked
 //! like, so that removing the program later knows it for certain and can tell what changed since.
 //! Only reads, apart from its own list in Shimatsu's folder.
+pub mod always;
 pub mod photo;
 pub mod trace;
 
