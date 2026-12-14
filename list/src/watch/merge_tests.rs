@@ -323,3 +323,5 @@ fn the_entry_first_and_the_files_after() {
     println!("{:?}", ["lantern.exe", "level1.bin", "base.pak"].map(|f| sure(&r, &home.join(f))));
     assert_eq!(sure(&r, &home.join("level1.bin")), Some(Sure::Certain));
 }
+#[path = "last_tests.rs"]
+mod last_tests;

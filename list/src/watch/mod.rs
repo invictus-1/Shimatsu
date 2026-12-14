@@ -390,6 +390,7 @@ pub fn one(file: &Path) -> Option<Record> {
 pub(crate) fn together(mut v: Vec<Record>) -> Vec<Record> {
     let name = |r: &Record| r.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_lowercase());
     v.sort_by(|a, b| a.end.cmp(&b.end).then_with(|| a.file.cmp(&b.file)));
+    let written: HashMap<String, (u64, usize)> = v.iter().enumerate().map(|(i, r)| (name(r), (r.end, i))).collect();
     let (more, mut out): (Vec<Record>, Vec<Record>) = v.into_iter().partition(|r| !r.adds.is_empty());
     let mut place: HashMap<String, usize> = out.iter().enumerate().map(|(i, r)| (name(r), i)).collect();
     let mut at: HashMap<usize, HashMap<(What, String), usize>> = HashMap::new();
@@ -399,7 +400,8 @@ pub(crate) fn together(mut v: Vec<Record>) -> Vec<Record> {
         let i = match place.get(&to) { Some(&i) => { out[i].join(m, at.entry(i).or_default()); i } None => { out.push(m); place.insert(to, out.len() - 1); out.len() - 1 } };
         place.insert(own, i);
     }
-    out.sort_by(|a, b| b.start.cmp(&a.start));
+    // By when they were written: with another setup open for hours, the beginning says nothing about which is newer.
+    out.sort_by_key(|r| std::cmp::Reverse(written.get(&name(r)).copied()));
     out
 }
 /// The newest list for a program, by its entries in Windows' list.

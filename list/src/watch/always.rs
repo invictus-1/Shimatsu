@@ -241,10 +241,14 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     let gathers = |p: &Program, h: &str| { let name = h.rsplit('\\').next().unwrap_or(""); !who::good(&who::product(name)) || !Who::light(p).named(name) };
     let outside = |h: &str| h.contains(r"\temp\") || !roots.iter().any(|r| r.contains('\\') && !(r[1..].starts_with(r":\users\") && r.matches('\\').count() == 2) && !rules::personal(&format!(r"{r}\x")) && h.starts_with(&format!(r"{r}\")));
     let entered = |p: &Program| new.iter().filter(|n| n.what == What::Key && p.keys.iter().any(|k| show(k).eq_ignore_ascii_case(&n.path))).map(|n| n.when).min().or_else(|| entry_time(p));
-    let filled = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; outside(h) && gathers(p, h) && began(p).is_none() && !(setups.iter().all(|s| s.file.eq_ignore_ascii_case(&setups[0].file)) && !setups.is_empty()) && entered(p).is_some_and(|e| std::fs::metadata(h).is_ok_and(|m| m.creation_time() + 600 * SECOND < e)) };
+    // The only one that was seen brought it. Not if it merely lies in Downloads, or belongs to a program that was noted already.
+    let only = |p: &Program| setups.first().is_some_and(|f| setups.iter().all(|s| s.file.eq_ignore_ascii_case(&f.file)) && ["setup", "install", ".tmp", ".msi"].iter().any(|w| f.file.rsplit('\\').next().unwrap_or("").to_lowercase().contains(w))) && (told.again.is_empty() || again(p));
+    let filled = |p: &Program, h: &str| { use std::os::windows::fs::MetadataExt; outside(h) && gathers(p, h) && began(p).is_none() && !only(p) && entered(p).is_some_and(|e| std::fs::metadata(h).is_ok_and(|m| m.creation_time() + 600 * SECOND < e)) };
     let mut walk: Vec<String> = vec![];
     let mut programs: Vec<Came> = came.iter().zip(&base).map(|(p, base)| {
-        let all: Vec<&Program> = [*p].into_iter().chain(packed_in.iter().filter(|(k, _)| *k == p.keys).map(|x| x.1)).collect();
+        let mut all: Vec<&Program> = [*p].into_iter().chain(packed_in.iter().filter(|(k, _)| *k == p.keys).map(|x| x.1)).collect();
+        // Windows' installer knows the package by its number. The setup around it can have one, too, that means nothing there.
+        if !matches!(p.from, crate::From::Msi(_)) { all.reverse(); }
         let keys: Vec<String> = all.iter().flat_map(|p| &p.keys).map(|k| show(k).to_lowercase()).collect();
         let who = Who::light(p);
         // Only worked out: others may live there, too.
@@ -275,7 +279,13 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     for o in list {
         let Some(h) = own_home(o) else { continue };
         let holds = programs.iter().enumerate().flat_map(|(n, c)| c.homes.iter().map(move |q| (q.len(), n))).filter(|&(len, n)| programs[n].homes.iter().any(|q| q.len() == len && h.strip_prefix(q.as_str()).is_some_and(|r| r.starts_with('\\')))).max();
-        let Some((_, n)) = holds else { continue };
+        // One that isn't looked at now, but came since then, too: noted by "Install with Shimatsu" while this setup was open.
+        let Some((_, n)) = holds else {
+            if dirs.contains(&h) && !came.iter().any(|p| p.keys == o.keys) && !packed_in.iter().any(|(_, i)| i.keys == o.keys) && !programs.iter().any(|c| c.homes.contains(&h)) { programs.push(Came { homes: vec![h], ..Came::default() }); }
+            continue;
+        };
+        // The package inside its own setup is no other program.
+        if came.get(n).is_some_and(|p| packed_in.iter().any(|(k, i)| *k == p.keys && i.keys == o.keys)) { continue; }
         if came.get(n).is_none_or(|p| p.keys != o.keys && own_home(p).as_ref() != Some(&h)) && !programs.iter().any(|c| c.homes.contains(&h)) { programs.push(Came { homes: vec![h], ..Came::default() }); }
     }
     // The journal may have forgotten some of what's in its folder. The folder is new, so all in it is.
@@ -314,13 +324,17 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         // What looks like the person's and was made after its setup, or beside an update, isn't certain.
         let late = entry_time(p).unwrap_or(from + 60 * SECOND) + 60 * SECOND;
         let update = base.is_some() || there(p);
+        // Another setup can be open for hours. What was there before its own began isn't from that.
+        let start = began(p).unwrap_or(from);
+        // Only its setup went on: it's no update. What has changed since the first look can be the person's work.
+        let same = again(p) && p.keys.iter().all(|k| old.get(show(k).as_str()) == Some(&p.version.as_str()));
         // What its list knew already is its own, also if it was replaced.
         let its: HashSet<String> = base.iter().flat_map(|r| &r.entries).filter(|e| e.new && e.sure == Sure::Certain).map(|e| e.path.to_lowercase()).collect();
         let yours = |t: &Thing| {
             use crate::find::look::{cat, Cat};
             let l = t.path.to_lowercase();
             let top = roots.iter().chain(&programs[n].homes).filter(|r| l.strip_prefix(r.as_str()).is_some_and(|x| x.starts_with('\\'))).map(|r| r.len() + 1).max().unwrap_or(0);
-            let born = || std::fs::metadata(photo::long(Path::new(&t.path))).is_ok_and(|m| { use std::os::windows::fs::MetadataExt; let c = m.creation_time(); c > late || c < from && (update || carried.contains(&l)) && !its.contains(&l) });
+            let born = || std::fs::metadata(photo::long(Path::new(&t.path))).is_ok_and(|m| { use std::os::windows::fs::MetadataExt; let c = m.creation_time(); c > late || c < start && (update || carried.contains(&l)) && !its.contains(&l) });
             t.what == What::File && match cat(l.get(top..).unwrap_or(&l), false) { Cat::Personal => update || born(), Cat::Other => born(), _ => false }
         };
         let mut entries: Vec<Entry> = things.iter().zip(&says).filter_map(|(t, s)| {
@@ -332,7 +346,7 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         }).collect();
         if let Some(r) = base {
             let has: HashMap<(What, String), &Entry> = r.entries.iter().map(|e| ((e.what, e.path.to_lowercase()), e)).collect();
-            entries.retain(|e| has.get(&(e.what, e.path.to_lowercase())).is_none_or(|o| !o.new || o.sure > e.sure || e.what == What::File && o.sure == e.sure && o.mark != e.mark));
+            entries.retain(|e| has.get(&(e.what, e.path.to_lowercase())).is_none_or(|o| !o.new || o.sure > e.sure || e.what == What::File && o.sure == e.sure && o.mark != e.mark && !same));
         }
         // A setup that went on can run for hours beside everything else: only what is certain counts from that.
         if again(p) { entries.retain(|e| e.sure == Sure::Certain); }

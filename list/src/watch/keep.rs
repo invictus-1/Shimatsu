@@ -362,7 +362,7 @@ pub fn run(h: &Hands) {
                     save(&w, &log, awake, floor);
                     tidy = Instant::now();
                     if w.phase == Phase::Quiet { awake = here; words(format!("waiting: {} changes read, {} kept", log.changes, log.kept())); }
-                } else if (names.is_some() || was.is_some() && w.phase != Phase::Quiet) && fails == 0 && tidy.elapsed() > Duration::from_secs(60) {
+                } else if (names.is_some() || was.is_some() && w.phase != Phase::Quiet) && fails == 0 && tidy.elapsed() > Duration::from_secs(if matches!(w.phase, Phase::Open { .. }) { 600 } else { 60 }) {
                     tidy = Instant::now();
                     let now = windows_now();
                     if w.phase == Phase::Quiet {
