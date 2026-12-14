@@ -5,8 +5,10 @@
 //! like, so that removing the program later knows it for certain and can tell what changed since.
 //! Only reads, apart from its own list in Shimatsu's folder.
 pub mod always;
+pub mod books;
 pub mod journal;
 pub mod photo;
+pub mod rules;
 pub mod trace;
 
 pub use photo::{Photo, What};
@@ -196,7 +198,7 @@ pub fn judge(fresh: &Changes, seen: Option<&Seen>) -> (Vec<Entry>, Vec<(String, 
 /// Windows' own books: what a setup causes there belongs to Windows, even when the setup's own program wrote it.
 /// The places where Windows keeps a program's own entries for it are the exception.
 pub fn windows_books(low: &str) -> bool {
-    const PROGRAMS: [&str; 9] = [r"\currentversion\uninstall\", r"\currentversion\app paths\", r"\currentversion\run", r"\currentversion\shell extensions\approved", r"\windows\start menu\", r"\currentversion\explorer\startupapproved\", r"\currentversion\explorer\fileexts\", r"\currentversion\applicationassociationtoasts", r"\registeredapplications"];
+    const PROGRAMS: [&str; 10] = [r"\microsoft\windows\sendto\", r"\currentversion\uninstall\", r"\currentversion\app paths\", r"\currentversion\run", r"\currentversion\shell extensions\approved", r"\windows\start menu\", r"\currentversion\explorer\startupapproved\", r"\currentversion\explorer\fileexts\", r"\currentversion\applicationassociationtoasts", r"\registeredapplications"];
     // Windows' installer needs its own books whole, or it can't repair or remove anything any more.
     if low.contains(r"\programdata\package cache\") || low.contains(r"\classes\installer\") || low.contains(r"\currentversion\installer\") { return true; }
     if PROGRAMS.iter().any(|p| low.contains(p)) { return false; }

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! Windows' own journal of file changes: what was made since a certain moment, without looking at every file.
-//! The door used here is meant for programs without administrator rights. Only reads.
+//! The door used here is meant for programs without administrator rights: it tells each file's number, not its name.
+//! By the number Windows says where the file is now. Only reads.
+//! The journal forgets: on a busy PC it goes back only minutes. So it is read in small steps, and only the numbers
+//! of what is new are kept.
 use std::{collections::HashMap, ptr::{null, null_mut}};
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::IO::DeviceIoControl};
 
@@ -13,92 +16,159 @@ const DELETE: u32 = 0x200;
 const RENAMED: u32 = 0x2000;
 
 #[repr(C)] #[derive(Default, Clone, Copy, Debug)]
-pub struct About { pub id: u64, pub first: i64, pub next: i64, pub lowest: i64, pub max_usn: i64, pub size: u64, pub step: u64 }
+struct About { id: u64, first: i64, next: i64, lowest: i64, max_usn: i64, size: u64, step: u64 }
 #[repr(C)] struct Wish { start: i64, mask: u32, close: u32, timeout: u64, wait: u64, id: u64 }
 
-pub struct Journal { h: HANDLE, pub about: About }
-impl Drop for Journal { fn drop(&mut self) { unsafe { CloseHandle(self.h); } } }
+/// Open only while it is read, so nothing stands in the way of a drive that is checked or taken out.
+struct Open(HANDLE);
+impl Drop for Open { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
+fn open(drive: char) -> Option<Open> {
+    let name: Vec<u16> = format!(r"\\.\{drive}:").encode_utf16().chain([0]).collect();
+    let h = unsafe { CreateFileW(name.as_ptr(), FILE_TRAVERSE | SYNCHRONIZE, 7, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()) };
+    (h != INVALID_HANDLE_VALUE).then_some(Open(h))
+}
+fn about(h: &Open) -> Option<About> {
+    let (mut a, mut n) = (About::default(), 0);
+    (unsafe { DeviceIoControl(h.0, QUERY, null(), 0, &mut a as *mut _ as _, size_of::<About>() as u32, &mut n, null_mut()) } != 0).then_some(a)
+}
 
 /// Something made or moved since then that is still there.
 #[derive(Clone, Debug)]
 pub struct Made { pub path: String, pub folder: bool, pub when: u64, /// Not made, only moved or renamed.
     pub moved: bool }
-#[derive(Default, Debug)]
-pub struct Tally { pub records: usize, pub nameless: usize, pub lost: usize, pub parents: usize, /// When the first change was.
-    pub oldest: u64 }
 
-impl Journal {
-    pub fn open(drive: char) -> Result<Journal, String> {
-        let name: Vec<u16> = format!(r"\\.\{drive}:").encode_utf16().chain([0]).collect();
-        let h = unsafe { CreateFileW(name.as_ptr(), FILE_TRAVERSE | SYNCHRONIZE, 7, null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, null_mut()) };
-        if h == INVALID_HANDLE_VALUE { return Err(format!("the drive doesn't open ({})", unsafe { GetLastError() })); }
-        let (mut a, mut n) = (About::default(), 0);
-        if unsafe { DeviceIoControl(h, QUERY, null(), 0, &mut a as *mut _ as _, size_of::<About>() as u32, &mut n, null_mut()) } == 0 { let e = unsafe { GetLastError() }; unsafe { CloseHandle(h); } return Err(format!("no journal ({e})")); }
-        Ok(Journal { h, about: a })
+#[derive(Clone, Copy, Debug)]
+struct File { when: u64, folder: bool, made: bool }
+/// One drive: up to where the journal was read, and what is new on it.
+#[derive(Clone, Debug)]
+struct Drive { letter: char, id: u64, at: i64, /// Before this moment something may be missing.
+    whole: u64, live: HashMap<u64, File> }
+#[derive(Clone, Default, Debug)]
+pub struct Log { drives: Vec<Drive>, pub changes: usize }
+
+impl Log {
+    /// Starts now, on every fixed drive that keeps a journal.
+    pub fn begin(now: u64) -> Log {
+        let there = unsafe { GetLogicalDrives() };
+        let fixed = |c: char| { let n: Vec<u16> = format!("{c}:\\\0").encode_utf16().collect(); unsafe { GetDriveTypeW(n.as_ptr()) == 3 } };
+        let drives = (0..26u8).filter(|i| there & 1 << i != 0).map(|i| (b'A' + i) as char).filter(|c| fixed(*c))
+            .filter_map(|c| { let a = about(&open(c)?)?; Some(Drive { letter: c, id: a.id, at: a.next, whole: now, live: HashMap::new() }) }).collect();
+        Log { drives, changes: 0 }
     }
-    /// Everything that was made since `start`, and where it is now.
-    pub fn since(&self, start: i64) -> Result<(Vec<Made>, Tally), String> { self.from(start, 0) }
-    /// The same, but only what was made after `time` is looked up.
-    pub fn from(&self, start: i64, time: u64) -> Result<(Vec<Made>, Tally), String> {
-        let mut room = vec![0u64; 1 << 16];
-        let mut at = start;
-        let mut t = Tally::default();
-        // By Windows' number for each file: its folder's number, its name, when, and whether it was made or only moved.
-        let mut live: HashMap<u64, (u64, String, u64, bool, bool)> = HashMap::new();
+    pub fn letters(&self) -> String { self.drives.iter().map(|d| d.letter).collect() }
+    pub fn kept(&self) -> usize { self.drives.iter().map(|d| d.live.len()).sum() }
+    /// Does it know everything since then, for this drive?
+    pub fn whole(&self, drive: char, since: u64) -> bool { self.drives.iter().any(|d| d.letter == drive && d.whole <= since) }
+    /// Reads on from the last time. Answers how much of a journal went by, from 0 to 1: at 1 something was lost.
+    pub fn read(&mut self, now: u64) -> f64 {
+        let mut part = 0f64;
+        for d in &mut self.drives {
+            let Some(h) = open(d.letter) else { d.whole = u64::MAX; continue };
+            let Some(a) = about(&h) else { d.whole = u64::MAX; continue };
+            let first = a.first.max(a.lowest);
+            if a.id != d.id { d.live.clear(); }
+            // Switched off and on again, or forgotten faster than it was read.
+            if a.id != d.id || d.at < first { (d.id, d.at, d.whole) = (a.id, first, now); part = 1.0; }
+            else { part = part.max((a.next - d.at) as f64 / a.size.max(1) as f64); }
+            match d.read(&h) { Ok(n) => self.changes += n, Err(()) => { d.whole = now; part = 1.0; } }
+        }
+        part
+    }
+    /// Lets go of what is older.
+    pub fn forget(&mut self, before: u64) { for d in &mut self.drives { d.live.retain(|_, f| f.when >= before); d.live.shrink_to_fit(); d.whole = d.whole.max(before); } }
+    /// Where the things made since then are now, and how many couldn't be found.
+    pub fn made(&self, since: u64) -> (Vec<Made>, usize) {
+        let (mut out, mut lost) = (vec![], 0);
+        for d in &self.drives {
+            let Some(h) = open(d.letter) else { lost += d.live.len(); continue };
+            for (id, f) in d.live.iter().filter(|(_, f)| f.when >= since) {
+                match place(&h, *id) { Some(path) => out.push(Made { path, folder: f.folder, when: f.when, moved: !f.made }), None => lost += 1 }
+            }
+        }
+        (out, lost)
+    }
+    /// For the short-lived part that looks, and for after a restart.
+    pub fn text(&self) -> String {
+        let mut o = String::new();
+        for d in &self.drives {
+            o += &format!("drive {} {} {} {}\n", d.letter, d.id, d.at, d.whole);
+            for (id, f) in &d.live { o += &format!("{id:x} {:x} {}\n", f.when, f.folder as u8 | (f.made as u8) << 1); }
+        }
+        o
+    }
+    pub fn parse(t: &str) -> Log {
+        let mut l = Log::default();
+        for line in t.lines() {
+            match line.split(' ').collect::<Vec<_>>()[..] {
+                ["drive", c, id, at, whole] => if let (Some(letter), Ok(id), Ok(at), Ok(whole)) = (c.chars().next(), id.parse(), at.parse(), whole.parse()) { l.drives.push(Drive { letter, id, at, whole, live: HashMap::new() }); },
+                [id, when, how] => if let (Some(d), Ok(id), Ok(when), Ok(how)) = (l.drives.last_mut(), u64::from_str_radix(id, 16), u64::from_str_radix(when, 16), how.parse::<u8>()) { d.live.insert(id, File { when, folder: how & 1 != 0, made: how & 2 != 0 }); },
+                _ => {}
+            }
+        }
+        l
+    }
+}
+impl Drive {
+    /// How many changes were read. An error: the journal forgot something meanwhile.
+    fn read(&mut self, h: &Open) -> Result<usize, ()> {
+        let mut room = vec![0u64; 1 << 13];
+        let mut count = 0;
         loop {
-            let wish = Wish { start: at, mask: CREATE | DELETE | RENAMED, close: 0, timeout: 0, wait: 0, id: self.about.id };
+            let wish = Wish { start: self.at, mask: CREATE | DELETE | RENAMED, close: 0, timeout: 0, wait: 0, id: self.id };
             let mut n = 0;
-            if unsafe { DeviceIoControl(self.h, READ, &wish as *const _ as _, size_of::<Wish>() as u32, room.as_mut_ptr() as _, (room.len() * 8) as u32, &mut n, null_mut()) } == 0 { return Err(format!("the journal can't be read ({})", unsafe { GetLastError() })); }
+            if unsafe { DeviceIoControl(h.0, READ, &wish as *const _ as _, size_of::<Wish>() as u32, room.as_mut_ptr() as _, (room.len() * 8) as u32, &mut n, null_mut()) } == 0 { return Err(()); }
             let b = unsafe { std::slice::from_raw_parts(room.as_ptr() as *const u8, n as usize) };
-            if b.len() < 8 { break; }
+            if b.len() < 8 { return Ok(count); }
             let next = i64::from_le_bytes(b[..8].try_into().unwrap());
             let mut i = 8;
             while i + 60 <= b.len() {
                 let u4 = |o: usize| u32::from_le_bytes(b[i + o..i + o + 4].try_into().unwrap());
                 let u8_ = |o: usize| u64::from_le_bytes(b[i + o..i + o + 8].try_into().unwrap());
-                let u2 = |o: usize| u16::from_le_bytes(b[i + o..i + o + 2].try_into().unwrap()) as usize;
                 let len = u4(0) as usize;
                 if len < 60 || i + len > b.len() { break; }
-                if u2(4) == 2 {
-                    t.records += 1;
-                    let (file, parent, when, why, kind) = (u8_(8), u8_(16), u8_(32), u4(40), u4(52));
-                    let name = String::from_utf16_lossy(&b[i + u2(58)..i + u2(58) + u2(56)].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>());
-                    if name.is_empty() { t.nameless += 1; }
-                    if t.oldest == 0 { t.oldest = when; }
-                    if why & DELETE != 0 { live.remove(&file); }
-                    else if why & (CREATE | RENAMED) != 0 {
-                        let made = why & CREATE != 0;
-                        let e = live.entry(file).or_insert((parent, String::new(), when, kind & FILE_ATTRIBUTE_DIRECTORY != 0, made));
-                        (e.0, e.1) = (parent, name);
-                        e.4 |= made;
-                    }
+                if u16::from_le_bytes([b[i + 4], b[i + 5]]) == 2 {
+                    count += 1;
+                    let (file, when, why, kind) = (u8_(8), u8_(32), u4(40), u4(52));
+                    if why & DELETE != 0 { self.live.remove(&file); }
+                    else if why & (CREATE | RENAMED) != 0 { self.live.entry(file).or_insert(File { when, folder: kind & FILE_ATTRIBUTE_DIRECTORY != 0, made: false }).made |= why & CREATE != 0; }
                 }
                 i += len;
             }
-            if next == at || i == 8 { break; }
-            at = next;
+            // Without a record in it, it has caught up.
+            let done = next == self.at || b.len() == 8;
+            self.at = next;
+            if done { return Ok(count); }
         }
-        let mut folders: HashMap<u64, Option<String>> = HashMap::new();
-        let mut out = vec![];
-        for (file, (parent, name, when, folder, made)) in live.into_iter().filter(|(_, l)| l.2 >= time) {
-            let path = if name.is_empty() { self.place(file) } else { folders.entry(parent).or_insert_with(|| self.place(parent)).as_ref().map(|p| format!("{}\\{name}", p.trim_end_matches('\\'))) };
-            match path { Some(path) => out.push(Made { path, folder, when, moved: !made }), None => t.lost += 1 }
-        }
-        t.parents = folders.len();
-        Ok((out, t))
     }
-    /// Where the file with this number is now.
-    fn place(&self, id: u64) -> Option<String> {
-        let d = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id as i64 } };
-        unsafe {
-            let h = OpenFileById(self.h, &d, FILE_READ_ATTRIBUTES, 7, null(), FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-            if h == INVALID_HANDLE_VALUE { return None; }
-            let mut b = vec![0u16; 1024];
-            let mut n = GetFinalPathNameByHandleW(h, b.as_mut_ptr(), b.len() as u32, 0) as usize;
-            if n > b.len() { b = vec![0; n + 1]; n = GetFinalPathNameByHandleW(h, b.as_mut_ptr(), b.len() as u32, 0) as usize; }
-            CloseHandle(h);
-            if n == 0 || n > b.len() { return None; }
-            Some(String::from_utf16_lossy(&b[..n]).trim_start_matches(r"\\?\").to_string())
-        }
+}
+/// Where the file with this number is now.
+fn place(h: &Open, id: u64) -> Option<String> {
+    let d = FILE_ID_DESCRIPTOR { dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32, Type: FileIdType, Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id as i64 } };
+    unsafe {
+        let h = OpenFileById(h.0, &d, FILE_READ_ATTRIBUTES, 7, null(), FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+        if h == INVALID_HANDLE_VALUE { return None; }
+        let h = Open(h);
+        let mut b = vec![0u16; 1024];
+        let mut n = GetFinalPathNameByHandleW(h.0, b.as_mut_ptr(), b.len() as u32, 0) as usize;
+        if n > b.len() { b = vec![0; n + 1]; n = GetFinalPathNameByHandleW(h.0, b.as_mut_ptr(), b.len() as u32, 0) as usize; }
+        if n == 0 || n > b.len() { return None; }
+        Some(String::from_utf16_lossy(&b[..n]).trim_start_matches(r"\\?\").to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn keeps_itself_as_text() {
+        let live = [(1, File { when: 10, folder: true, made: true }), (u64::MAX, File { when: 11, folder: false, made: false })].into();
+        let l = Log { drives: vec![Drive { letter: 'C', id: 9, at: 77, whole: 5, live }, Drive { letter: 'D', id: 1, at: 2, whole: 3, live: HashMap::new() }], changes: 0 };
+        let mut m = Log::parse(&l.text());
+        assert_eq!((m.letters(), m.kept(), m.drives[0].at, m.drives[0].live[&1].folder, m.drives[0].live[&u64::MAX].made), ("CD".into(), 2, 77, true, false));
+        assert!(m.whole('C', 5) && !m.whole('C', 4) && !m.whole('E', 99));
+        m.forget(11);
+        assert_eq!(m.kept(), 1);
+        assert!(!m.whole('C', 10), "what it let go of, it no longer knows");
+        Log::parse("drive C x\n\u{0}\n1 2 3 4 5 6\nzz zz 1\ndrive");
     }
 }

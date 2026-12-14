@@ -130,6 +130,24 @@ impl Key {
         }
         Ok(out)
     }
+    /// The same for a whole tree: one room for all answers, and whether a key has keys in it, so it needn't be opened to see.
+    pub fn each_child(&self, room: &mut Vec<u64>, mut f: impl FnMut(&[u16], u64, bool)) {
+        if room.len() < 128 { room.resize(128, 0); }
+        let mut i = 0;
+        loop {
+            let mut need = 0;
+            let r = unsafe { NtEnumerateKey(self.0, i, 0, room.as_mut_ptr() as _, (room.len() * 8) as u32, &mut need) };
+            if r < 0 { if need as usize > room.len() * 8 { room.resize(need as usize / 8 + 8, 0); continue; } return; }
+            // Asked second and without its name, which doesn't fit: the numbers are there all the same.
+            let mut full = [0u64; 8];
+            let q = unsafe { NtEnumerateKey(self.0, i, 2, full.as_mut_ptr() as _, 64, &mut need) };
+            let kids = if q >= 0 || q == 0x80000005u32 as i32 { full[2] >> 32 } else { 1 };
+            let b = unsafe { std::slice::from_raw_parts(room.as_ptr() as *const u16, room.len() * 4) };
+            let len = (b[6] as usize | (b[7] as usize) << 16) / 2;
+            f(&b[8..8 + len], room[0], kids != 0);
+            i += 1;
+        }
+    }
     /// Only the names of its values, not what they say.
     pub fn value_names(&self) -> Res<Vec<Name>> {
         let mut out = vec![];
