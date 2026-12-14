@@ -150,7 +150,7 @@ impl<'a> Out<'a> {
         if !e.new || !matches!(e.sure, Sure::Certain | Sure::Probably) { return None; }
         // A clock that was wrong gives no day.
         let day = Some(day_of(rec.start)).filter(|d| !d.is_empty()).unwrap_or("a day the clock didn't know".into());
-        if self.several { return Some((Sure::Probably, format!("It came with its setup on {day}, which also brought another program that's still installed."), 0)); }
+        if self.several { return Some((Sure::Probably, if rec.auto == watch::Auto::No { format!("It came with its setup on {day}, which also brought another program that's still installed.") } else { format!("It came around {day}, and so did another program that's still installed.") }, 0)); }
         if e.sure == Sure::Probably { return Some((Sure::Probably, match rec.auto { watch::Auto::No => format!("It came while its setup ran on {day}, but other programs were busy then too."), _ => format!("It came around the time of its setup on {day}{}, but nothing proves that it's the program's.", if rec.joined { " or of a later update" } else { "" }) }, 0)); }
         // Automatic watching knows when it came and what it belongs to, not who made it.
         let made = match rec.auto {
@@ -158,7 +158,7 @@ impl<'a> Out<'a> {
             watch::Auto::No => format!("Shimatsu watched its setup make it on {day}"),
             watch::Auto::Seen if rec.joined => format!("Shimatsu noticed it come with its setup on {day} or with a later update"),
             watch::Auto::Seen => format!("Shimatsu noticed it come with its setup or an update on {day}"),
-            watch::Auto::Later => format!("Shimatsu noticed afterwards that it came with its setup, around {day}"),
+            watch::Auto::Later => format!("Shimatsu wasn't watching, but found afterwards that it came around {day}{}", if rec.joined { " or later" } else { "" }),
         };
         if let Thing::Key(k) = thing {
             // A maker's key is made by its first program, and the next one writes its own things into it.
@@ -295,7 +295,7 @@ impl<'a> Out<'a> {
             Gate::Lives(x) => { group = Group::Shared; ticked = false; why = format!("{x} still uses it, so it can't be ticked."); }
             Gate::Personal => {
                 ticked = false;
-                if group != Group::Yours { why += if note.is_some() && !changed { " It's among your own files, so it isn't ticked by itself, though it came with the program." } else if changed { " It's among your own files, and what changed could be yours, so it isn't ticked." } else { " It's among your own files, so it isn't ticked by itself." }; }
+                if group != Group::Yours { why += if note.as_ref().is_some_and(|n| n.0 == Sure::Certain) && self.rec.is_some_and(|r| r.auto == watch::Auto::No) && !changed { " It's among your own files, so it isn't ticked by itself, though it came with the program." } else if changed { " It's among your own files, and what changed could be yours, so it isn't ticked." } else { " It's among your own files, so it isn't ticked by itself." }; }
             }
             _ => {}
         }
@@ -319,7 +319,7 @@ impl<'a> Out<'a> {
             if n(c) > 0 { parts.push(many(n(c), one, more)); }
         }
         let holds = match parts.len() { 0 => "nothing".to_string(), 1 => parts[0].clone(), k => format!("{} and {}", parts[..k - 1].join(", "), parts[k - 1]) };
-        let mine = if n(Cat::Personal) == 0 && spot == Spot::Personal { ", and nothing of yours" } else { "" };
+        let mine = if n(Cat::Personal) == 0 && n(Cat::Other) == 0 && spot == Spot::Personal { ", and nothing that looks like yours" } else { "" };
         let what = format!("{}{made}. It holds {holds}{}{mine}", if place.is_empty() { "This folder".to_string() } else { format!("This folder in {place}") }, if l.files > 0 { format!(" ({})", bytes(l.bytes)) } else { String::new() });
         let personal = n(Cat::Personal) > 0;
         let kind = match &proof {

@@ -305,6 +305,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if d.cbData > 65536 || d.lpData.is_null() && d.cbData > 0 { return 0; }
             let b = if d.cbData == 0 { &[][..] } else { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) };
             let p: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+            // A demo can't do any of it. Then the one that asks opens a window of its own.
+            if with(h, |a| a.is_live()) == Some(false) { return 0; }
             if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
             SetForegroundWindow(h);
             asked(h, d.dwData, String::from_utf16_lossy(&p));

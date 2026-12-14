@@ -210,7 +210,9 @@ pub fn work(what: &str, told: &str) -> Option<String> {
         // First the lists, then the books: cut off between the two, the next look finds the same again and adds nothing twice.
         r.save().ok()?;
         let n = |s: Sure| r.entries.iter().filter(|e| e.sure == s).count();
-        out += &(Noted { key: r.keys.first().cloned().unwrap_or_default(), certain: n(Sure::Certain), unsure: n(Sure::Probably), name: r.name.clone(), first: r.adds.is_empty() && r.auto == super::Auto::Seen && !r.keys.iter().any(|k| before.programs.iter().any(|b| b.0 == *k)), file: r.file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()) }.line() + "\n");
+        out += &(Noted { key: r.keys.first().cloned().unwrap_or_default(), certain: n(Sure::Certain), unsure: n(Sure::Probably), name: r.name.clone(), first: r.adds.is_empty() && r.auto == super::Auto::Seen && !r.keys.iter().any(|k| before.programs.iter().any(|b| b.0 == *k))
+            // Parts that Windows' own list leaves out aren't programs anybody installed.
+            && list.iter().any(|p| p.hidden.is_none() && p.keys.iter().any(|k| r.keys.iter().any(|q| q.eq_ignore_ascii_case(&shimatsu_core::names::show(k))))), file: r.file.file_name().map_or_else(String::new, |f| f.to_string_lossy().into_owned()) }.line() + "\n");
     }
     // Another setup began meanwhile. Its first traces would be in the new books already, and nobody would see them as new.
     let more = setups(time).iter().any(|p| !known.told.setups.iter().any(|s| s.file == p.file));

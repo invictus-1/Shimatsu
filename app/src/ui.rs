@@ -202,6 +202,8 @@ pub struct App {
     /// What the setup did, as rows, and the one in the pane.
     pub witems: Vec<Item>,
     pub wsel: Option<usize>,
+    /// The kept list that was asked for and hasn't come yet. Comes it later than the person waited, it isn't shown.
+    opening: Option<std::path::PathBuf>,
     /// Where the mouse is, and since when it is over the same thing: a tip shows after a moment.
     pub mouse: (i32, i32),
     hover_at: std::time::Instant,
@@ -327,7 +329,7 @@ impl App {
             hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
             live: None, real: vec![], loading: false, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
-            witems: vec![], wsel: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
+            witems: vec![], wsel: None, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
         }
     }
     /// The real window: the real list, really removed. The worker reads the list first.
@@ -347,6 +349,13 @@ impl App {
         let got: Vec<News> = l.news.try_iter().collect();
         let any = !got.is_empty();
         for n in got {
+            // Rows may change places now. What the mouse has pressed, or a menu is about, could be another one afterwards.
+            let moved = match &n {
+                News::Listed(_) | News::Left(_) | News::Cleaned { .. } | News::Startup(_) | News::History(_) | News::Watched(_) => true,
+                News::Records(r) => !r.iter().map(|r| &r.file).eq(self.records.iter().map(|r| &r.file)),
+                _ => false,
+            };
+            if moved { self.hits.clear(); self.press = None; self.menu = None; }
             match n {
                 News::Listed(all) => {
                     let keep = self.progs.get(self.sel).map(|p| p.name.clone());
@@ -415,9 +424,14 @@ impl App {
                     let stay = match lost { 0 => String::new(), 1 => " One thing in the box can't be read, so it stays there.".into(), n => format!(" {n} things in the box can't be read, so they stay there.") };
                     self.notice = Some(if wrong.is_empty() { format!("Deleted for good.{stay}") } else { format!("Not all of it could be deleted: {}{stay}", wrong.join("; ")) });
                 }
-                News::Failed(m) => { self.stage = None; self.loading = false; self.notice = Some(m); }
+                News::Failed(m) => { self.stage = None; self.loading = false; self.opening = None; self.notice = Some(m); }
                 News::Watching(w) => self.watching = Some(w),
+                // Asked for, but the person went on to something else meanwhile. While a program is being removed, its
+                // questions are on the other pages, and nobody could get back to them.
+                News::Watched(w) if self.watching.is_none() && self.opening.as_ref() != Some(&w.rec.file) => {}
                 News::Watched(w) => {
+                    self.opening = None;
+                    self.notice = None;
                     // What runs by itself may have a switch there.
                     self.ask(Ask::Startup);
                     let name = w.program.as_ref().map_or_else(|| w.rec.setup_name(), |p| p.name.clone());
@@ -470,6 +484,7 @@ impl App {
         if self.busy() || !self.is_live() { return; }
         self.notice = None;
         self.watched = None;
+        self.opening = None;
         self.page = Page::Watch;
         self.watching = Some(Watching::Asking);
         self.ask(Ask::Watch(path, args));
@@ -477,18 +492,24 @@ impl App {
     /// The window came to the front: the tray part may have changed something meanwhile.
     pub fn refresh(&mut self) {
         if !self.is_live() || !matches!(self.page, Page::Watch | Page::Settings) { return; }
-        self.always = crate::tray::State { failed: self.always.failed, ..crate::tray::state() };
+        self.always = crate::tray::state().after(self.always);
         if self.page == Page::Watch && !self.busy() { self.ask(Ask::Records); }
     }
     /// What the tray part noted, after a click on its message. `file`: the name of the list, or nothing for the page.
     pub fn show_noted(&mut self, file: &str) {
         if self.busy() || !self.is_live() { return; }
         self.act(Act::Page(Page::Watch));
-        (self.watched, self.wsel) = (None, None);
+        (self.watched, self.wsel, self.notice) = (None, None, None);
         // Only a name Shimatsu gives, in its own folder.
         let number = |s: &str| !s.is_empty() && s.len() < 20 && s.bytes().all(|b| b.is_ascii_digit());
         if !file.strip_suffix(".txt").and_then(|n| n.split_once('-')).is_some_and(|(a, b)| number(a) && number(b)) { return; }
-        self.ask(Ask::ShowWatched(shimatsu_list::watch::folder().join(file)));
+        self.open_list(shimatsu_list::watch::folder().join(file));
+    }
+    /// Looking at what of it is still there can take a few seconds. Pressed twice, it's asked for once.
+    fn open_list(&mut self, file: std::path::PathBuf) {
+        if self.opening.as_ref() == Some(&file) { return; }
+        self.ask(Ask::ShowWatched(file.clone()));
+        self.opening = Some(file);
     }
     /// "Remove with Shimatsu" on a shortcut: shows the program it opens. Removing it stays the person's own click.
     pub fn show_link(&mut self, link: &str) {
@@ -502,7 +523,7 @@ impl App {
         let by_home = self.real.iter().enumerate().filter_map(|(i, p)| Some((i, show(&up(p.home.as_ref()?))))).filter(|(_, h)| to.starts_with(&format!("{h}\\"))).max_by_key(|(_, h)| h.len()).map(|(i, _)| i);
         // An installer's shortcut may lead to its own copy of the picture: then the names have to match exactly.
         let i = by_home.or_else(|| self.real.iter().position(|p| p.name.eq_ignore_ascii_case(&stem)));
-        (self.page, self.filter, self.scroll) = (Page::Programs, 0, 0.0);
+        (self.page, self.filter, self.scroll, self.opening) = (Page::Programs, 0, 0.0, None);
         self.find.clear();
         match i.and_then(|i| self.progs.iter().position(|p| p.real == Some(i))) {
             Some(i) => {
@@ -547,7 +568,7 @@ impl App {
             Act::Close => self.after.push(After::Quit),
             Act::Page(p) => {
                 if self.busy() { return; }
-                self.sure = None; self.opened = None;
+                self.sure = None; self.opened = None; self.opening = None;
                 if p != self.page { self.notice = None; self.page_at = Some(std::time::Instant::now()); }
                 self.problems = None;
                 self.legal = None;
@@ -679,12 +700,17 @@ impl App {
             Act::PickSetup => { if !self.busy() { self.after.push(After::PickSetup); } }
             Act::WatchDone => self.ask(Ask::WatchDone),
             Act::WatchCancel => self.ask(Ask::WatchCancel),
-            Act::ShowRecord(i) => { if let Some(r) = self.records.get(i) { if !self.busy() { self.notice = None; self.ask(Ask::ShowWatched(r.file.clone())); } } }
+            Act::ShowRecord(i) => { if let Some(r) = self.records.get(i) { if !self.busy() { let f = r.file.clone(); self.notice = None; self.open_list(f); } } }
             Act::TakeBack if self.is_live() => {
                 let Some(w) = self.watched.clone() else { return };
                 // Installed: removed the usual way, its own uninstaller first. Otherwise all it brought goes into the box.
-                match w.program.as_ref().and_then(|p| self.real.iter().position(|r| r.keys == p.keys && r.from == p.from)) {
-                    Some(i) => { self.watched = None; self.begin(vec![format!("#{i}")]); }
+                match w.program.as_ref().map(|p| (p, self.real.iter().position(|r| r.keys == p.keys && r.from == p.from))) {
+                    // Other programs need it: not here either, as on the Programs page.
+                    Some((p, Some(i))) if self.progs.iter().any(|q| q.real == Some(i) && !Self::tickable(q)) => self.notice = Some(format!("Other programs need {}, so it stays.", p.name)),
+                    Some((_, Some(i))) => { self.watched = None; self.begin(vec![format!("#{i}")]); }
+                    // Installed, but not in the list. Never by force: its own uninstaller goes first.
+                    Some((p, None)) if p.hidden.is_some() => self.notice = Some(format!("Windows' own list leaves {} out, so it stays.", p.name)),
+                    Some((p, None)) => { self.notice = Some(format!("Shimatsu's list doesn't have {} yet. Wait a moment, then press it again.", p.name)); self.ask(Ask::List); }
                     None => { self.watched = None; self.round = vec![w.rec.setup_name()]; self.stage = Some(Stage::Finding("Looking at what it brought".into())); self.ask(Ask::TakeBack(w.rec.file.clone())); }
                 }
             }
@@ -901,6 +927,7 @@ impl App {
             0x74 if self.is_live() && !self.busy() && !self.loading => match self.page {
                 Page::Programs => { self.loading = true; self.notice = None; self.ask(Ask::List); }
                 Page::Startup => self.ask(Ask::Startup),
+                Page::Watch => self.ask(Ask::Records),
                 _ => {}
             },
             0x31..=0x36 if ctrl => self.act(Act::Page(PAGES[(k - 0x31) as usize].0)),
@@ -916,6 +943,11 @@ impl App {
             }
             0x20 if self.page == Page::Programs && !self.finding => self.act(Act::Tick(self.sel)),
             0x2E if self.page == Page::Programs => self.act(Act::UninstallOne),
+            // Page up and down, the end and the beginning.
+            0x21 => self.wheel(4.0),
+            0x22 => self.wheel(-4.0),
+            0x23 => self.scroll = self.room,
+            0x24 => self.scroll = 0.0,
             _ => {}
         }
     }
@@ -958,6 +990,7 @@ impl App {
         let come = self.page_at.filter(|_| self.life.is_some() && self.smooth).map_or(1.0, |t| crate::scene::ease(t.elapsed().as_secs_f32() / 0.34));
         let keep = (come < 0.995).then(|| self.cv.grab(area));
         let main = R::new(main.x + (self.p(34.0) as f32 * (1.0 - come)) as i32, main.y, main.w, main.h);
+        let first = self.hits.len();
         match self.page {
             Page::Programs => self.programs(main),
             Page::Leftovers => self.leftovers(main),
@@ -968,6 +1001,8 @@ impl App {
             Page::Settings if self.legal.is_some() => self.legal_page(main),
             Page::Settings => self.settings(main),
         }
+        // What has scrolled away under the title bar can't be pressed there: Close stays Close.
+        for h in self.hits[first..].iter_mut() { h.0 = h.0.and(area); }
         if let Some(k) = keep { self.cv.veil(k, (come * 255.0) as u32); }
         // Petals after a clean-up.
         if let Some(s) = self.party.filter(|_| self.life.is_some() && self.smooth).map(|t| t.elapsed().as_secs_f32()) {
@@ -1811,11 +1846,12 @@ impl App {
         let list = main;
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         // With automatic watching there can be many lists, so this page scrolls.
-        let body = if self.notice.is_some() { R::new(list.x, list.y, list.w, list.h - self.p(FOOT)) } else { list };
+        let line = self.notice.clone().or_else(|| self.opening.as_ref().map(|_| "Looking at what of it is still there…".into()));
+        let body = if line.is_some() { R::new(list.x, list.y, list.w, list.h - self.p(FOOT)) } else { list };
         let old = self.cv.clip(body);
         let (mut y, first) = (list.y + self.p(17.0) - self.p(self.scroll), self.hits.len());
         self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "Watch an installation");
-        self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, "Shimatsu notes what a setup puts where, so removing the program later is clean.");
+        self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, "Shimatsu notes what a setup puts where, so less stays behind when you remove the program later.");
         y += self.p(48.0 + 20.0);
         let bw = w.min(self.p(720.0));
         let boxh = self.p(178.0);
@@ -1829,10 +1865,10 @@ impl App {
         iy += self.p(14.0);
         self.button(ix, iy, false, true, Some(ic::EYE), "Pick a setup", Act::PickSetup);
         y += boxh + self.p(14.0);
-        y += self.para(x0, y, bw, "Windows asks once whether Shimatsu may use its own reporting. Then it knows which program wrote what. Without it, Shimatsu compares before and after, and is less sure.", F::Small, t.muted, 1.45);
+        y += self.para(x0, y, bw, "Windows asks once whether Shimatsu may use Windows' own reporting. Then it knows which program wrote what. Without it, Shimatsu compares before and after, and is less sure.", F::Small, t.muted, 1.45);
         if self.always.can || self.always.on {
             y += self.p(14.0);
-            let words = if !self.always.on { "Shimatsu can also notice new programs by itself. Turn that on in Settings, under Watch installations." } else if self.always.paused { "Watching by itself is paused. Settings can turn it on again." } else if !self.always.runs { "Watching by itself is on, but it isn't running right now. Settings can start it again." } else { "Shimatsu also notices new programs by itself. They show up here." };
+            let words = if self.always.paused && !self.always.can { "Watching by itself is paused, from the icon beside the clock." } else if !self.always.runs && self.always.on && !self.always.can { "Watching by itself is on, but it isn't running right now." } else if !self.always.on { "Shimatsu can also notice new programs by itself. Turn that on in Settings, under Watch installations." } else if self.always.paused { "Watching by itself is paused. Settings can turn it on again." } else if !self.always.runs { "Watching by itself is on, but it isn't running right now. Settings can start it again." } else { "Shimatsu also notices new programs by itself. They show up here." };
             y += self.note(x0, y, bw, ic::EYE, if self.always.on && self.always.runs && !self.always.paused { t.ok } else { t.muted }, words, F::Body);
         }
         if !self.records.is_empty() {
@@ -1854,7 +1890,7 @@ impl App {
                 self.letter(cols[0].0, y + (rh - s) / 2, false, color_of(&name), &name);
                 self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &name);
                 use shimatsu_list::watch::Auto;
-                let how = match rec.auto { Auto::Seen => "Noticed by itself", Auto::Later => "Came while Shimatsu wasn't watching", Auto::No if rec.traced => "Windows reported who did what", Auto::No => "Compared before and after" };
+                let how = match rec.auto { Auto::Seen => "Shimatsu noticed it by itself", Auto::Later => "Came while Shimatsu wasn't watching", Auto::No if rec.traced => "Windows reported who did what", Auto::No => "Compared before and after" };
                 let n = self.records[i].certain();
                 let said = format!("{} {} noted{}. {how}.", commas(n), if n == 1 { "thing" } else { "things" }, if rec.joined { ", with later updates" } else { "" });
                 let said = self.cv.short(F::Body, &said, cols[2].1);
@@ -1869,9 +1905,9 @@ impl App {
         self.cv.unclip(old);
         // What has scrolled out of sight can't be pressed.
         for h in self.hits[first..].iter_mut() { h.0 = h.0.and(body); }
-        if let Some(n) = self.notice.clone() {
+        if let Some(n) = line {
             let f = self.foot(list);
-            self.foot_text(f, f.right(), "", "", &n);
+            self.foot_text(f, f.right(), "", &n, "");
         }
     }
 
@@ -1917,10 +1953,12 @@ impl App {
         let (list, pane) = self.pane(main);
         let name = wd.program.as_ref().map_or_else(|| wd.rec.setup_name(), |p| p.name.clone());
         let auto = wd.rec.auto != shimatsu_list::watch::Auto::No;
-        let title = match (wd.program.is_some(), auto) { (true, true) => format!("{name} is installed. This is what came with it."), (true, false) => format!("{name} is installed. This is what its setup did."), (false, true) => format!("This is what came with {name}."), (false, false) => format!("This is what {name} did.") };
-        let line = if auto { "Shimatsu noticed it by itself. What it can't prove is only Not sure." } else if wd.rec.traced { "Shimatsu remembers it, so uninstalling will be clean." } else { "Shimatsu compared before and after, so some things are only Not sure." };
-        let y0 = self.big_head(list, color_of(&name), &name, &title, line);
+        let title = match (wd.program.is_some(), auto) { (true, true) => format!("{name} is installed. This is what Shimatsu noted."), (true, false) => format!("{name} is installed. This is what its setup did."), (false, true) => format!("This is what Shimatsu noted about {name}."), (false, false) => format!("This is what {name} did.") };
+        let line = if wd.rec.auto == shimatsu_list::watch::Auto::Later { "It came while Shimatsu wasn't watching. What isn't proven is marked Not sure." } else if auto { "Shimatsu noticed it by itself. What isn't proven is marked Not sure." } else if wd.rec.traced { "Shimatsu remembers it, so uninstalling will be clean." } else { "Shimatsu compared before and after, so some things are only Not sure." };
+        let mut y0 = self.big_head(list, color_of(&name), &name, &title, line);
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
+        // Why something couldn't be turned off or removed.
+        if let Some(n) = self.notice.clone() { y0 += self.note(x0, y0, w, ic::DASH, t.warn, &n, F::Body) + self.p(10.0); }
         let cols = self.cols(x0, w, &[12.0, 170.0, 220.0, -1.0, 72.0]);
         let rh = self.p(46.0);
         let f = R::new(list.x, list.bottom() - self.p(FOOT), list.w, self.p(FOOT));
@@ -1936,7 +1974,7 @@ impl App {
             let cy = y + rh / 2;
             let r = R::new(list.x, y, list.w, rh);
             if self.wsel == Some(n) { self.cv.fill(r, t.soft); } else if self.hot(Act::WRow(n)) { self.cv.fill(r, t.raised); }
-            self.hit(r, Act::WRow(n));
+            self.hit(r.and(body), Act::WRow(n));
             self.dot(cols[0].0, cy, k, 12.0);
             self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if fd.group == G::Probably { "Not sure" } else { KINDS[fd.kind as usize] });
             let nm = self.cv.short(F::Body, &it.name, cols[2].1);
@@ -1949,7 +1987,7 @@ impl App {
             self.sep(list.x, y - self.p(1.0), list.w);
         }
         y += self.p(18.0);
-        if wd.found.is_empty() { y += self.note(x0, y, w, ic::DASH, t.muted, "The setup left nothing that is still there.", F::Body) + self.p(8.0); }
+        if wd.found.is_empty() { y += self.note(x0, y, w, ic::DASH, t.muted, if auto { "Nothing of what Shimatsu noted is still there." } else { "The setup left nothing that is still there." }, F::Body) + self.p(8.0); }
         for (who, n) in wd.rec.busy.iter().take(2) { y += self.note(x0, y, w, ic::CHECK, t.ok, &format!("{who} was busy at the same time. Its {n} {} in this list.", if *n == 1 { "change isn't" } else { "changes aren't" }), F::Body) + self.p(8.0); }
         let changed = wd.rec.entries.iter().filter(|e| !e.new && e.sure == shimatsu_list::watch::Sure::Changed).count();
         if changed > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("It also changed {changed} {} that were there before. Those are never counted as its own.", if changed == 1 { "thing" } else { "things" }), F::Body) + self.p(8.0); }
@@ -1962,7 +2000,7 @@ impl App {
         // Its program went some other way since: what the list names may be in use by a newer one.
         let back = if wd.program.is_some() { "Uninstall it" } else if !wd.rec.keys.is_empty() { "Show what's left" } else { "Take it all back" };
         let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, back, Act::TakeBack), (true, None, "Keep it", Act::KeepIt)]);
-        self.foot_text(f, left, &format!("{} things noted", wd.rec.certain()), &format!(", {}", size(wd.bytes)), "");
+        self.foot_text(f, left, &format!("{} {} noted", commas(wd.rec.certain()), if wd.rec.certain() == 1 { "thing" } else { "things" }), &format!(", {}", size(wd.bytes)), "");
         // The pane: the thing picked, or else what runs by itself.
         if let Some(it) = self.wsel.and_then(|i| self.witems.get(i)).cloned() {
             let fd = &wd.found[self.wsel.unwrap_or(0)];
@@ -1985,10 +2023,10 @@ impl App {
         self.dot(x, y + lh / 2, 4, 12.0);
         self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, KINDS[4]);
         y += lh + gap;
-        let head = match bg.len() { 0 => "Nothing runs by itself".to_string(), 1 => "One thing runs by itself".into(), n => format!("{n} things run by themselves") };
+        let head = match bg.len() { 0 => "Nothing found".to_string(), 1 => "One thing runs by itself".into(), n => format!("{n} things run by themselves") };
         self.cv.text(F::H2, R::new(x, y, w, self.p(23.0)), t.ink, &head);
         y += self.p(23.0) + gap;
-        if bg.is_empty() { self.para(x, y, w, "It starts only when you start it.", F::Say, t.ink, 1.5); }
+        if bg.is_empty() { self.para(x, y, w, "Shimatsu found nothing here that starts by itself.", F::Say, t.ink, 1.5); }
         for b in bg.iter().take(6) {
             self.sep(x, y, w);
             y += gap;
@@ -2265,7 +2303,7 @@ impl App {
         ];
         let w8 = self.always;
         rows.push(("Watch installations", if w8.can { vec!["Only when I start one", "Always"] } else { vec![] }, w8.on as u8, w8.words().into()));
-        if w8.can && w8.on { rows.push(("After an installation", vec!["Say so", "Say nothing"], pr.tell, if pr.tell == 0 { "A small message says what Shimatsu noted. Not for updates.".into() } else { "Shimatsu notes it quietly. The Watch page shows it.".into() })); }
+        if w8.can && w8.on { rows.push(("After an installation", vec!["Say so", "Say nothing"], pr.tell, if pr.tell == 0 { "A small message says what was installed. Not for updates.".into() } else { "Shimatsu says nothing. What it noted is on the Watch page.".into() })); }
         let lw = self.p(220.0);
         for (r, (label, choices, on, said)) in rows.iter().enumerate() {
             self.sep(main.x, y, main.w);
@@ -2538,3 +2576,6 @@ mod tests {
         assert!(a.notice.unwrap().contains("nothing left"));
     }
 }
+#[cfg(test)]
+#[path = "watch_page_tests.rs"]
+mod watch_page_tests;

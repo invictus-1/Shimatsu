@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The Watch page and the Settings rows about watching, pressed and drawn the way a person might. No window, nobody
+//! behind it: what it would ask for comes out at the end. `Act::Set` is never pressed for real here, it would turn it on.
+use super::*;
+use crate::tray::State;
+use shimatsu_list::watch::{Auto, Record};
+use std::sync::{atomic::AtomicBool, mpsc, Arc};
+
+fn window(w: i32, h: i32, scale: f32) -> (App, mpsc::Receiver<Ask>, mpsc::Sender<News>) {
+    let ((ask, asked), (tell, news)) = (mpsc::channel(), mpsc::channel());
+    let mut a = App::with_live(scale, Live { ask, news, quit: Arc::new(AtomicBool::new(false)), stop: Arc::new(AtomicBool::new(false)), hurry: Arc::new(AtomicBool::new(false)) });
+    while asked.try_recv().is_ok() {}
+    a.loading = false;
+    a.cv.resize(w, h);
+    (a, asked, tell)
+}
+const ON: State = State { can: true, admin: false, on: true, barred: false, paused: false, runs: true, failed: false };
+fn list(name: &str, start: u64) -> Record { Record { name: name.into(), start, end: start, auto: Auto::Seen, file: format!(r"C:\made up\{start}-0.txt").into(), ..Record::default() } }
+fn program(name: &str) -> shimatsu_list::Program {
+    use shimatsu_list::{Broken, From, Role};
+    let key = shimatsu_core::names::w(&format!(r"\REGISTRY\USER\S\SOFTWARE\MICROSOFT\WINDOWS\CURRENTVERSION\UNINSTALL\{name}"));
+    shimatsu_list::Program { from: From::Setup, keys: vec![key], name: name.into(), maker: String::new(), version: String::new(), day: None, about: false, used: None, home: None, told: false, outside: None, unplugged: false, claims: None, icon: String::new(), only_me: true, remove: "x.exe".into(), quiet: String::new(), broken: Broken::None, hidden: None, role: Role::Own, guarded: false }
+}
+fn shown(name: &str, p: Option<shimatsu_list::Program>) -> live::Watched { live::Watched { rec: Record { file: shimatsu_list::watch::folder().join("5-0.txt"), ..list(name, 5) }, program: p, found: vec![], bytes: 0 } }
+fn opened(asked: &mpsc::Receiver<Ask>) -> Vec<String> { asked.try_iter().filter_map(|a| match a { Ask::ShowWatched(f) => Some(f.file_name().unwrap().to_string_lossy().into_owned()), _ => None }).collect() }
+
+/// A click on the window brings it to the front, and that reads the lists again. The new one comes on top while the
+/// button is still down, or while the menu is open.
+#[test]
+fn a_new_list_never_takes_the_place_of_the_one_clicked() {
+    for menu in [false, true] {
+        let (mut a, asked, tell) = window(1320, 812, 1.0);
+        a.page = Page::Watch;
+        a.records = vec![list("Lantern", 20), list("Kite", 10)];
+        a.render();
+        let (x, y) = a.spot(Act::ShowRecord(0)).unwrap();
+        a.mouse_move(x, y);
+        if menu { a.right_click(x, y); a.render(); } else { a.mouse_down(x, y); }
+        tell.send(News::Records(vec![list("Maple", 30), list("Lantern", 20), list("Kite", 10)])).unwrap();
+        a.news();
+        // Either before or after it's drawn again.
+        for drawn in [false, true] {
+            if drawn { a.render(); }
+            if menu { a.key(0x28, false); a.key(0x0D, false); } else { if drawn { a.mouse_down(x, y + 400); } a.mouse_up(x, y); }
+            assert!(opened(&asked).iter().all(|f| f == "20-0.txt"), "menu {menu}, drawn {drawn}");
+        }
+    }
+}
+/// Reading them again without anything new takes nothing out of the person's hand.
+#[test]
+fn the_same_lists_again_change_nothing() {
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.records = vec![list("Lantern", 20), list("Kite", 10)];
+    a.render();
+    let (x, y) = a.spot(Act::ShowRecord(1)).unwrap();
+    a.mouse_down(x, y);
+    tell.send(News::Records(a.records.clone())).unwrap();
+    a.news();
+    a.mouse_up(x, y);
+    assert_eq!(opened(&asked), ["10-0.txt"]);
+}
+/// The list took its time, and the person has begun to remove something. The questions about that are on the other pages,
+/// and the pages can't be changed meanwhile.
+#[test]
+fn a_list_that_comes_late_does_not_cover_a_removal() {
+    let (mut a, _asked, tell) = window(1320, 812, 1.0);
+    a.records = vec![list("Lantern", 20)];
+    a.page = Page::Watch;
+    a.act(Act::ShowRecord(0));
+    a.act(Act::Page(Page::Programs));
+    a.real = vec![program("Kite")];
+    a.progs = vec![prog_of(0, &a.real[0])];
+    a.act(Act::UninstallOne);
+    assert!(a.stage.is_some());
+    tell.send(News::Watched(shown("Lantern", None))).unwrap();
+    a.news();
+    assert_eq!(a.page, Page::Programs);
+}
+/// Its message was clicked while Shimatsu was open: the program isn't in the window's list yet. "Uninstall it" must never
+/// become "take it all back", which skips its own uninstaller.
+#[test]
+fn an_installed_program_is_never_taken_back_by_force() {
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.show_noted("5-0.txt");
+    tell.send(News::Watched(shown("Lantern", Some(program("Lantern"))))).unwrap();
+    a.news();
+    assert!(a.watched.is_some());
+    a.act(Act::TakeBack);
+    assert!(!asked.try_iter().any(|x| matches!(x, Ask::TakeBack(_))));
+    // Once it's read, the button works.
+    a.stage = None;
+    if a.watched.is_none() { return; }
+    tell.send(News::Listed(vec![program("Lantern")])).unwrap();
+    a.news();
+    a.act(Act::TakeBack);
+    assert!(asked.try_iter().any(|x| matches!(x, Ask::Remove(p, _) if p[0].name == "Lantern")));
+}
+/// A double click asks once. What comes late is only shown while the person still waits for it.
+#[test]
+fn a_list_is_asked_for_once_and_shown_while_waited_for() {
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.show_noted("5-0.txt");
+    a.show_noted("5-0.txt");
+    a.show_noted(r"..\5-0.txt");
+    a.show_noted("5-0.txt\u{0}");
+    assert_eq!(opened(&asked), ["5-0.txt", "5-0.txt"]); // Each click on a message asks anew; only a row doesn't.
+    a.records = vec![Record { file: shimatsu_list::watch::folder().join("5-0.txt"), ..list("Lantern", 5) }];
+    a.act(Act::ShowRecord(0));
+    a.act(Act::ShowRecord(0));
+    assert_eq!(opened(&asked), ["5-0.txt"]);
+    tell.send(News::Watched(shown("Lantern", None))).unwrap();
+    a.news();
+    assert!(a.watched.is_some());
+    a.act(Act::KeepIt);
+    tell.send(News::Watched(shown("Lantern", None))).unwrap();
+    a.news();
+    assert!(a.watched.is_none());
+    // Gone meanwhile: said, and it can be asked for again.
+    a.act(Act::ShowRecord(0));
+    tell.send(News::Failed("That list isn't there any more.".into())).unwrap();
+    a.news();
+    assert!(a.notice.is_some());
+    a.act(Act::ShowRecord(0));
+    assert_eq!(opened(&asked).len(), 2);
+}
+#[test]
+fn that_it_failed_is_said_until_something_changed() {
+    let off = State { can: true, ..State::default() };
+    let before = State { failed: true, ..off };
+    assert!(off.after(before).failed && !ON.after(before).failed && !off.after(off).failed);
+}
+/// What scrolled under the title bar can't be pressed there, on any page.
+#[test]
+fn the_title_bar_stays_the_title_bar() {
+    for (w, h, s) in [(1040, 600, 1.0), (1320, 620, 1.0), (1980, 1000, 1.5)] {
+        let (mut a, _, _) = window(w, h, s);
+        a.records = (0..60).map(|i| list("Kite", i)).collect();
+        a.always = ON;
+        a.starts = App::new(1.0).starts;
+        a.history = App::new(1.0).history;
+        for p in [Page::Settings, Page::Watch, Page::History, Page::Startup] {
+            a.page = p;
+            a.scroll = 0.0;
+            a.render();
+            let end = a.room;
+            let mut at = 0.0;
+            while at <= end {
+                a.scroll = at;
+                a.render();
+                for x in (0..w).step_by(7) { for y in (0..a.p(TOP)).step_by(5) {
+                    let hit = a.at(x, y);
+                    assert!(matches!(hit, None | Some(Act::Min | Act::Max | Act::Close | Act::Find)), "{p:?} scrolled {at}, at {x} {y}: {hit:?}");
+                } }
+                at += 13.0;
+            }
+        }
+    }
+}
+#[test]
+fn a_reason_on_the_result_page_can_be_seen() {
+    let (mut a, _, _) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.watched = Some(shown("Lantern", None));
+    a.render();
+    let before = a.cv.pixels().to_vec();
+    a.notice = Some("Lantern Tray stayed as it was. Windows said no.".into());
+    a.render();
+    assert!(a.cv.pixels() != &before[..]);
+}
+/// A portable one, or one started as administrator, beside the installed one that watches by itself.
+#[test]
+fn what_is_on_is_never_said_to_be_off() {
+    for admin in [false, true] {
+        let s = State { can: false, admin, ..ON };
+        assert!(!s.words().starts_with("Only when"), "{}", s.words());
+    }
+}
+/// Pictures of the Watch page and Settings at the edges, to be looked at: into the folder SHIMATSU_PICTURES names.
+#[test]
+fn every_size_and_every_name_can_be_drawn() {
+    let dir = std::env::var_os("SHIMATSU_PICTURES").map(std::path::PathBuf::from);
+    let odd = ["", " ", "\u{202e}gnp.exe", "A\r\nname on\ttwo lines", "𠮷𠮷𠮷 煤払い 掃除の道具 とても長い名前のプログラム 日本語版", "An extraordinarily long name for a program that somebody thought was a good idea, 2026 Professional Edition (64-bit) version 12.4.1187.0", "Kite"];
+    for (w, h, s, what) in [(1040, 600, 1.0, "small"), (3120, 1800, 3.0, "300"), (1920, 1040, 3.0, "300-full-hd"), (1320, 812, 1.0, "plain")] {
+        for (i, th) in [(0usize, "shinobi"), (1, "susuharai"), (5, "contrast")] {
+            for n in [0usize, 1, 500] {
+                if n != 500 && i != 1 { continue; }
+                let (mut a, _, _) = window(w, h, s);
+                a.theme = i;
+                a.always = ON;
+                a.records = (0..n).map(|k| Record { auto: [Auto::Seen, Auto::Later, Auto::No][k % 3], joined: k % 2 == 0, ..list(odd[(n + k - 1) % odd.len()], 1_797_200_000 - k as u64 * 7000) }).collect();
+                a.page = Page::Watch;
+                let mut snap = |a: &mut App, name: &str| { a.render(); if let Some(d) = &dir { let _ = std::fs::create_dir_all(d); a.cv.png(&d.join(format!("{what}-{th}-{name}.png"))); } };
+                snap(&mut a, &format!("watch-{n}"));
+                a.notice = Some("That list couldn't be read. It may have been deleted, or another program is using it.".into());
+                a.scroll = 1e6;
+                snap(&mut a, &format!("watch-{n}-end"));
+                let foot = a.cv.h - a.p(FOOT);
+                for x in (a.p(RAIL) + 4..w).step_by(9) { for y in (foot + 2..a.cv.h).step_by(5) { assert!(a.at(x, y).is_none(), "{what} {n}: {:?} under the line at the bottom", a.at(x, y)); } }
+                if n > 0 { assert!(a.spot(Act::ShowRecord(n - 1)).is_some()); }
+                a.notice = None;
+                a.page = Page::Settings;
+                a.scroll = 1e6;
+                snap(&mut a, &format!("settings-{n}"));
+                if n == 500 {
+                    (a.page, a.scroll) = (Page::Watch, 0.0);
+                    let long = Record { name: odd[5].into(), ..list("", 1_797_200_000) };
+                    a.watched = Some(live::Watched { rec: long, program: None, found: vec![], bytes: 0 });
+                    a.notice = Some("Kite Update stayed as it was. Windows doesn't let Shimatsu change it.".into());
+                    snap(&mut a, "result");
+                }
+            }
+        }
+    }
+}

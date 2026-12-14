@@ -127,3 +127,28 @@ fn words_claim_no_more_than_is_known() {
     if s.contains(" on ,") || s.contains(" on .") { bad.push(format!("no day: {s}")); }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+/// In Documents, "not sure" never says it came with the program after all. Nor does automatic watching: it didn't see who made it.
+#[test]
+fn nothing_in_documents_is_said_to_come_with_it_without_proof() {
+    let d = Path::new(r"Q:\Users\Mika\Documents\Lantern");
+    let (me, t) = (who("Lantern", "Lantern", None), world());
+    for (a, sure, proof) in [(Auto::Seen, Sure::Probably, Proof::Name), (Auto::No, Sure::Probably, Proof::Name)] {
+        let l = rec(a, "Lantern", vec![Entry { what: W::Dir, path: d.to_string_lossy().into_owned(), new: true, sure, why: String::new(), mark: 0 }]);
+        let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect();
+        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(&l), idx, several: false };
+        o.add(Thing::Path(n(d)), Kind::Settings, proof, "A folder".into(), (0, 0), None);
+        assert!(o.v[0].says.contains("among your own files") && !o.v[0].says.contains("came with the program"), "{}", o.v[0].says);
+    }
+}
+/// A file Shimatsu can't place isn't said to be none of yours in the same breath.
+#[test]
+fn nothing_of_yours_is_only_said_when_every_file_is_known() {
+    let (me, t) = (who("Lantern", "Lantern", None), world());
+    for (other, said) in [(0, true), (2, false)] {
+        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false };
+        let l = Look { files: 1 + other, count: [0, 1, 0, 0, 0, other], ..Look::default() };
+        o.folder(n(Path::new(r"Q:\Users\Mika\Documents\Lantern")), Spot::Personal, "Documents", Proof::Points, &l, None);
+        let f = o.v.iter().find(|f| f.says.contains("It holds")).unwrap();
+        assert_eq!(f.says.contains("yours, ") || f.says.contains("and nothing "), said, "{}", f.says);
+    }
+}

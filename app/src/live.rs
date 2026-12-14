@@ -40,9 +40,9 @@ pub enum Ask {
     WatchDone,
     /// Stop watching; nothing is kept.
     WatchCancel,
-    /// Show a list kept from earlier again.
     /// Reads the kept lists again: the tray part may have written one.
     Records,
+    /// Show a list kept from earlier again.
     ShowWatched(std::path::PathBuf),
     /// Everything a watched setup brought, when it made no entry to remove it by: into the box.
     TakeBack(std::path::PathBuf),
@@ -386,7 +386,13 @@ fn note(jobs: &[shimatsu_remove::helper::Job]) {
 /// A list kept from earlier watching. One place for all who read one, so the line in the problem log doesn't tell which.
 fn read_list(file: std::path::PathBuf, send: &dyn Fn(News)) -> Option<watch::Record> {
     let rec = watch::one(&file);
-    if rec.is_none() { trouble(Problem::WatchRead); send(News::Failed("That list couldn't be read.".into())); }
+    if rec.is_none() {
+        // Deleted meanwhile is no problem of Shimatsu's. The page shows what's there now.
+        let there = file.exists();
+        if there { trouble(Problem::WatchRead); }
+        send(News::Failed(if there { "That list couldn't be read." } else { "That list isn't there any more." }.into()));
+        send(News::Records(watch::all()));
+    }
     rec
 }
 /// Starts the worker. `wake` is called after each piece of news.

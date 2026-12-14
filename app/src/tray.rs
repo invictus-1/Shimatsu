@@ -31,6 +31,8 @@ const CHECK: usize = 2;
 const OPEN: usize = 1;
 const PAUSE: usize = 2;
 const OFF: usize = 3;
+/// From the settings: go on, if it's paused. Asked twice, it still goes on.
+const GO: usize = 4;
 
 // ---- on and off ----
 
@@ -66,14 +68,20 @@ pub struct State { /// This Shimatsu is the installed one.
     pub barred: bool, pub paused: bool, pub runs: bool, /// Turning it on or off didn't work just now.
     pub failed: bool }
 impl State {
+    /// Looked at again: "that didn't work" is said until something changed.
+    pub fn after(self, before: State) -> State { State { failed: before.failed && State { failed: true, ..self } == before, ..self } }
     pub fn words(&self) -> &'static str {
-        if self.admin { "Only when you start one. This Shimatsu was started as administrator, so it can't turn on watching by itself." }
-        else if !self.can { "Only when you start one. Watching by itself needs the installed Shimatsu: a portable one may not be there at the next sign-in." }
+        // The installed one watches, but this one can't change that.
+        if self.on && !self.can {
+            if self.admin { "It's on. This Shimatsu was started as administrator, so it can't change that." } else { "It's on, in the installed Shimatsu. Only that one can change it." }
+        }
+        else if self.admin { "Only when you start one. To choose Always, open Shimatsu without administrator rights." }
+        else if !self.can { "Only when you start one. Always needs the installed Shimatsu: a portable one may not be there at the next sign-in." }
         else if self.failed { "Windows didn't let Shimatsu change that. Try again, or look under Startup apps in Windows' Settings." }
         else if !self.on { if self.barred { "Windows' list of startup apps has it turned off. Press Always to turn it on again." } else { "Only when you start one with Shimatsu." } }
         else if self.paused { "Paused from the icon beside the clock. Press Always to go on." }
         else if !self.runs { "It's on, but it isn't running right now. Press Always to start it again." }
-        else { "A small part of Shimatsu starts when you sign in, with an icon beside the clock. It notes what new programs bring, so removing them later is clean. It only looks, has no administrator rights, and sends nothing anywhere." }
+        else { "A small part of Shimatsu starts when you sign in, with an icon beside the clock. It notes what comes with new programs, so less stays behind when you remove them. It changes nothing but its own notes, has no administrator rights, and sends nothing anywhere." }
     }
 }
 pub fn state() -> State {
@@ -86,7 +94,7 @@ pub fn revive() { if possible() && is_on() && !runs() { if let Ok(e) = std::env:
 pub fn go_on() -> bool {
     let h = window();
     if h.is_null() { return turn_on(); }
-    !keep::paused() || unsafe { PostMessageW(h, WM_COMMAND, PAUSE, 0) } != 0
+    unsafe { PostMessageW(h, WM_COMMAND, GO, 0) != 0 }
 }
 /// Asks it to end and waits a moment, for an update or the removal. It stays turned on.
 pub fn close() {
@@ -263,7 +271,8 @@ unsafe fn put_icon(h: HWND, new: bool) {
 }
 /// A name somebody else chose, short enough for a message and in one line.
 fn neat(s: &str, most: usize) -> String {
-    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // Nor signs that turn the rest of the line around.
+    let s: String = s.chars().filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.encode_utf16().count() <= most { return s; }
     let (mut out, mut n) = (String::new(), 1);
@@ -276,6 +285,7 @@ fn message(v: &[keep::Noted]) -> Option<(String, String)> {
     let things = if n == 1 { "one thing".to_string() } else { format!("{} things", crate::ui::commas(n)) };
     Some(match v {
         [] => return None,
+        [a] if n == 0 => (format!("{} was installed", neat(&a.name, 45)), "Shimatsu isn't sure what came with it.".into()),
         [a] => (format!("{} was installed", neat(&a.name, 45)), format!("Shimatsu noted {things} that came with it.")),
         _ => (format!("{} programs were installed", v.len()), format!("{}. Shimatsu noted {things} that came with them.", neat(&v.iter().map(|a| neat(&a.name, 40)).collect::<Vec<_>>().join(", "), 170))),
     })
@@ -341,6 +351,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             return 0;
         }
+        WM_COMMAND if wp == GO => { if keep::PAUSE.load(Relaxed) { choose(h, PAUSE); } return 0; }
         WM_COMMAND if matches!(wp, OPEN | PAUSE | OFF) => { choose(h, wp); return 0; }
         WM_TIMER if wp == RETRY => { put_icon(h, true); return 0; }
         WM_TIMER if wp == CHECK => { check(h); return 0; }
