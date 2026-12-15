@@ -396,3 +396,45 @@ fn one_list_can_be_deleted_into_the_box() {
     assert!(a.watched.is_none());
     assert!(asked.try_iter().any(|x| matches!(x, Ask::DropList(f) if f.ends_with("5-0.txt"))));
 }
+/// At 300 % on a Full HD screen the list and its pane take turns; every button stays inside the window, and the
+/// names in the list are there. At the usual size nothing of this happens.
+#[test]
+fn at_300_percent_nothing_runs_off_or_onto_something() {
+    // Buttons keep the page's margins. One cut by the window's edge would reach it.
+    let inside = |a: &App| a.hits.iter().filter(|h| h.0.w > 0 && h.0.h > 0 && matches!(h.1, Act::Set(..) | Act::Undo(_) | Act::Clear | Act::Uninstall | Act::UninstallOne | Act::CleanUp | Act::KeepAll | Act::EraseAll | Act::Filter(_) | Act::SaveList))
+        .all(|h| h.0.x >= a.p(RAIL + PAD / 2.0) && h.0.right() <= a.cv.w - a.p(PAD / 2.0) && h.0.bottom() <= a.cv.h);
+    for h in [1040, 1080] {
+        let mut a = App::new(3.0);
+        a.cv.resize(1920, h);
+        a.render();
+        assert!(a.narrow && !a.side && inside(&a));
+        // A row is wide enough for a name: half the page and more.
+        let (r, i) = a.hits.iter().find_map(|x| match x.1 { Act::Pick(i) if x.0.w > 0 => Some((x.0, i)), _ => None }).unwrap();
+        assert!(r.w > a.cv.w / 2);
+        // The filters are on the title's line, not over the title.
+        let f = a.hits.iter().filter(|x| matches!(x.1, Act::Filter(_))).map(|x| x.0).collect::<Vec<_>>();
+        assert!(f.len() == 5 && f.iter().all(|r| r.x > a.p(PAD + 80.0) + a.p(RAIL)));
+        a.act(Act::Pick(i));
+        a.render();
+        assert!(a.side && inside(&a) && a.spot(Act::Side(false)).is_some() && a.spot(Act::UninstallOne).is_some());
+        assert!(!a.hits.iter().any(|x| matches!(x.1, Act::Pick(_)) && x.0.w > 0));
+        a.key(0x1B, false);
+        a.render();
+        assert!(!a.side && a.spot(Act::Pick(i)).is_some());
+        for p in [Page::Leftovers, Page::History, Page::Startup] {
+            a.act(Act::Page(p));
+            a.render();
+            assert!(inside(&a), "{p:?}");
+        }
+        a.act(Act::Page(Page::Settings));
+        a.render();
+        let room = a.room;
+        for k in 0..=8 { a.scroll = room * k as f32 / 8.0; a.render(); assert!(inside(&a), "Settings {k}"); }
+    }
+    let mut a = App::new(1.0);
+    a.cv.resize(1320, 812);
+    a.render();
+    a.act(Act::Pick(1));
+    a.render();
+    assert!(!a.narrow && !a.side && a.spot(Act::Side(false)).is_none() && a.spot(Act::Find).is_some());
+}

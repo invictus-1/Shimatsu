@@ -14,6 +14,8 @@ use crate::{
 pub const TOP: f32 = 60.0;
 pub const RAIL: f32 = 84.0;
 const PANE: f32 = 356.0;
+/// Narrower than this, a list doesn't share the width with its pane: they take turns.
+const MIN_LIST: f32 = 300.0;
 const PAD: f32 = 22.0;
 const GAP: f32 = 12.0;
 const FOOT: f32 = 62.0;
@@ -29,6 +31,8 @@ pub const FILTERS: [&str; 5] = ["All", "Large", "New", "Not used lately", "Store
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
     No, Min, Max, Close, Page(Page), Find,
+    /// Shows the pane instead of the list (true), or the list again, where there's no room for both.
+    Side(bool),
     Filter(usize), Pick(usize), Tick(usize), Uninstall, UninstallOne, Clear, Stop,
     Group(usize), GroupTick(usize), Item(usize, usize), ItemTick(usize, usize), CleanUp, KeepAll,
     Undo(usize), Theme(usize), Start(usize), TakeBack, KeepIt, TurnOff(usize), Nothing,
@@ -218,6 +222,9 @@ pub struct App {
     pub wsel: Option<usize>,
     /// Lists the messages beside the clock told of, marked on the Watch page.
     pub fresh: Vec<std::path::PathBuf>,
+    /// The list and its pane take turns, as both don't fit; the pane is shown.
+    pub narrow: bool,
+    pub side: bool,
     /// The kept list that was asked for and hasn't come yet. Comes it later than the person waited, it isn't shown.
     opening: Option<std::path::PathBuf>,
     /// Where the mouse is, and since when it is over the same thing: a tip shows after a moment.
@@ -345,7 +352,7 @@ impl App {
             hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
             live: None, real: vec![], loading: false, kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
-            witems: vec![], wsel: None, fresh: vec![], opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
+            witems: vec![], wsel: None, fresh: vec![], narrow: false, side: false, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
         }
     }
     /// The real window: the real list, really removed. The worker reads the list first.
@@ -632,7 +639,7 @@ impl App {
             Act::Page(p) => {
                 if self.busy() { return; }
                 self.sure = None; self.opened = None; self.opening = None;
-                if p != self.page { self.notice = None; self.fresh.clear(); self.page_at = Some(std::time::Instant::now()); }
+                if p != self.page { self.notice = None; self.fresh.clear(); self.side = false; self.page_at = Some(std::time::Instant::now()); }
                 self.problems = None;
                 self.legal = None;
                 self.page = p; self.scroll = 0.0; self.finding = false; self.find.clear();
@@ -643,7 +650,8 @@ impl App {
             }
             Act::Find => self.finding = self.can_find(),
             Act::Filter(i) => { self.filter = i; self.scroll = 0.0; self.follow(); }
-            Act::Pick(i) => self.sel = i,
+            Act::Side(on) => self.side = on && self.narrow,
+            Act::Pick(i) => { self.sel = i; self.side = self.narrow; }
             Act::Tick(i) => { if !self.busy() && Self::tickable(&self.progs[i]) { self.progs[i].ticked ^= true; } }
             Act::Clear => { for p in self.progs.iter_mut() { p.ticked = false; } }
             // Ticked ones the search or the filter hides are shown first: nothing goes that can't be seen.
@@ -659,7 +667,7 @@ impl App {
             Act::StopIt => { if matches!(self.stage, Some(Stage::Hung { can_stop: true, .. } | Stage::Unsaved { .. } | Stage::Steam(_))) { self.ask(Ask::Hang(false)); } }
             Act::Group(g) => { self.groups[g].open ^= true; }
             Act::GroupTick(g) => { let on = !self.groups[g].items.iter().filter(|i| !i.locked).all(|i| i.ticked); for i in self.groups[g].items.iter_mut().filter(|i| !i.locked) { i.ticked = on; } }
-            Act::Item(g, i) => self.item = (g, i),
+            Act::Item(g, i) => { self.item = (g, i); self.side = self.narrow; }
             Act::ItemTick(g, i) => { if !self.groups[g].items[i].locked { self.groups[g].items[i].ticked ^= true; } }
             Act::CleanUp if self.is_live() => {
                 let mut by: Vec<(usize, Vec<usize>)> = vec![];
@@ -713,7 +721,7 @@ impl App {
                 };
                 if let Some(s) = s.filter(|s| !s.is_empty()) { self.after.push(After::Copy(s)); self.notice_copied(k); }
             }
-            Act::WRow(i) => { self.wsel = if self.wsel == Some(i) { None } else { Some(i) }; }
+            Act::WRow(i) => { self.wsel = if self.wsel == Some(i) { None } else { Some(i) }; self.side = self.narrow && self.wsel.is_some(); }
             Act::HRow(i) => { if !self.busy() { self.sure = None; self.opened = if self.opened == Some(i) { None } else { Some(i) }; } }
             Act::Erase(i) => { if !self.busy() && i < self.history.len() { self.notice = None; self.opened = Some(i); self.sure = Some(vec![i]); } }
             // What the search hides is shown first: nothing goes that can't be seen.
@@ -993,7 +1001,7 @@ impl App {
     /// The page ended at `end`, with `bottom` as the last line that can be seen: how far it can be scrolled.
     fn ends(&mut self, end: i32, bottom: i32) { self.room = (self.scroll + (end - bottom) as f32 / self.cv.scale).max(0.0); }
     /// The search box is only where it finds something.
-    fn can_find(&self) -> bool { matches!(self.page, Page::Programs | Page::History | Page::Startup) }
+    fn can_find(&self) -> bool { matches!(self.page, Page::Programs | Page::History | Page::Startup) && !self.side }
     pub fn key(&mut self, k: u32, ctrl: bool) {
         if let Some(m) = self.menu.as_mut() {
             let n = m.items.len();
@@ -1018,6 +1026,7 @@ impl App {
             0x31..=0x36 if ctrl => self.act(Act::Page(PAGES[(k - 0x31) as usize].0)),
             0x53 if ctrl && self.page == Page::Programs => self.act(Act::SaveList), // Ctrl+S
             0x1B if self.sure.is_some() => self.sure = None,
+            0x1B if self.side => self.side = false,
             0x1B => { if self.finding || !self.find.is_empty() { self.finding = false; self.find.clear(); } else if self.busy() { self.stopping = true; } }
             0x26 | 0x28 if self.page == Page::Programs => {
                 let s = self.shown();
@@ -1076,6 +1085,7 @@ impl App {
         let keep = (come < 0.995).then(|| self.cv.grab(area));
         let main = R::new(main.x + (self.p(34.0) as f32 * (1.0 - come)) as i32, main.y, main.w, main.h);
         let first = self.hits.len();
+        self.narrow = false;
         match self.page {
             Page::Programs => self.programs(main),
             Page::Leftovers => self.leftovers(main),
@@ -1086,6 +1096,8 @@ impl App {
             Page::Settings if self.legal.is_some() => self.legal_page(main),
             Page::Settings => self.settings(main),
         }
+        // Wide enough again, or a page without a pane: the list and its pane side by side.
+        if !self.narrow { self.side = false; }
         // What has scrolled away under the title bar can't be pressed there: Close stays Close.
         for h in self.hits[first..].iter_mut() { h.0 = h.0.and(area); }
         if let Some(k) = keep { self.cv.veil(k, (come * 255.0) as u32); }
@@ -1154,7 +1166,9 @@ impl App {
         self.cv.text_c(F::Mark, R::new(0, 0, rail, top), t.accent_ink, "始末");
         let fb = R::new(rail, (top - self.p(34.0)) / 2, self.p(300.0), self.p(34.0));
         let from = fb.right() + self.p(16.0);
-        if self.can_find() {
+        if self.side {
+            self.button(fb.x, (top - self.p(36.0)) / 2, false, false, Some(ic::LEFT), "Back to the list", Act::Side(false));
+        } else if self.can_find() {
             let edge = if self.finding { t.accent } else { t.line_strong };
             self.cv.boxed(fb, self.p(6.0), t.sunken, edge);
             if self.finding { let e = self.p(1.0); self.cv.boxed(R::new(fb.x + e, fb.y + e, fb.w - e * 2, fb.h - e * 2), self.p(5.0), t.sunken, t.accent); }
@@ -1329,6 +1343,16 @@ impl App {
     fn pane(&mut self, main: R) -> (R, R) {
         let t = self.t();
         let pw = self.p(PANE);
+        self.narrow = main.w - pw < self.p(MIN_LIST);
+        // Something going on is followed in the list's foot.
+        if self.busy() || self.stage.is_some() { self.side = false; }
+        if self.narrow {
+            // Too narrow for both: the list, or what is picked in it, each across the whole width. The other one is
+            // laid out far out of sight, so nothing of it shows or can be pressed.
+            let away = R::new(-1_000_000, main.y, main.w, main.h);
+            // The way back is in the title bar, where the find box is: finding is for the list.
+            return if self.side { (away, main) } else { (main, R::new(away.x, away.y, pw, away.h)) };
+        }
         let list = R::new(main.x, main.y, main.w - pw, main.h);
         let pane = R::new(main.right() - pw, main.y, pw, main.h);
         self.cv.fill(pane, t.bg);
@@ -2191,14 +2215,31 @@ impl App {
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         let y = list.y + self.p(17.0);
         self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "History");
-        self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, "Everything you removed, and the way back. Click one to see what's in the box.");
+        const SUB: &str = "Everything you removed, and the way back. Click one to see what's in the box.";
         let held: u64 = self.history.iter().map(|h| h.bytes).sum();
-        self.cv.text_r(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, &format!("The box holds {}", size(held)));
-        self.cv.text_r(F::Body, R::new(x0, y + self.p(22.0), w, self.p(20.0)), t.muted, &format!("Each thing stays {} days", self.prefs.days()));
-        let y0 = list.y + self.p(17.0 + 48.0 + 12.0);
-        let cols = self.cols(x0, w, &[26.0, 200.0, -1.0, 92.0, 112.0, 92.0]);
-        let rh = self.p(60.0);
+        let (holds, days) = (format!("The box holds {}", size(held)), format!("Each thing stays {} days", self.prefs.days()));
+        let side = self.cv.width(F::Bold, &holds).max(self.cv.width(F::Body, &days));
+        let y0 = if self.cv.width(F::Body, SUB) + self.p(24.0) + side <= w {
+            self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, SUB);
+            self.cv.text_r(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, &holds);
+            self.cv.text_r(F::Body, R::new(x0, y + self.p(22.0), w, self.p(20.0)), t.muted, &days);
+            list.y + self.p(17.0 + 48.0 + 12.0)
+        } else {
+            // No room beside each other: the box on a line of its own.
+            let mut y = y + self.p(28.0);
+            y += self.para(x0, y, w, SUB, F::Body, t.muted, 1.45);
+            let bw = self.cv.text(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, &format!("{holds}. "));
+            self.cv.text(F::Body, R::new(x0 + bw, y, w - bw, self.p(22.0)), t.muted, &format!("{days}."));
+            y + self.p(22.0 + 12.0)
+        };
+        // Narrow: what it was makes way, and the name takes what's left.
+        let cols = if w >= self.p(26.0 + 200.0 + 92.0 + 112.0 + 92.0 + GAP * 5.0 + 120.0) { self.cols(x0, w, &[26.0, 200.0, -1.0, 92.0, 112.0, 92.0]) }
+            else { let c = self.cols(x0, w, &[26.0, -1.0, 92.0, 112.0, 92.0]); vec![c[0], c[1], (c[2].0, 0), c[2], c[3], c[4]] };
+        // The hint below needs room too. Where the foot has too little, it comes after the last line.
         let f = R::new(list.x, list.bottom() - self.p(FOOT), list.w, self.p(FOOT));
+        let hint_w = f.w - self.p(PAD * 3.0) - if self.history.is_empty() { 0 } else { self.button_w(false, false, true, "Empty the box…") };
+        let hint_below = self.cv.wrap(F::Body, HINT, hint_w, 8).len() > 2;
+        let rh = self.p(60.0);
         let body = R::new(list.x, y0, list.w, f.y - y0);
         let old = self.cv.clip(body);
         let mut y = y0 - self.p(self.scroll);
@@ -2217,7 +2258,7 @@ impl App {
             let s = self.p(26.0);
             self.letter(cols[0].0, cy - s / 2, false, h.color, &h.name);
             self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &h.name);
-            self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &h.what);
+            if cols[2].1 > 0 { self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &h.what); }
             self.cv.text_r(F::Num, R::new(cols[3].0, y + self.p(1.0), cols[3].1, rh), t.ink, &size(h.bytes));
             self.cv.text_r(F::Body, R::new(cols[4].0, y, cols[4].1, rh), t.muted, &h.left);
             let bw = self.button_w(true, false, true, "Undo");
@@ -2250,7 +2291,8 @@ impl App {
             }
             self.sep(list.x, y - self.p(1.0), list.w);
         }
-        if self.history.is_empty() { self.cv.text_c(F::Body, R::new(list.x, y0 + self.p(40.0), list.w, self.p(20.0)), t.muted, "The box is empty."); }
+        if self.history.is_empty() { self.cv.text_c(F::Body, R::new(list.x, y0 + self.p(40.0), list.w, self.p(20.0)), t.muted, "The box is empty."); y = y0 + self.p(70.0); }
+        if hint_below { y += self.p(16.0); y += self.para(x0, y, w, HINT, F::Body, t.muted, 1.45) + self.p(12.0); }
         self.ends(y, body.bottom());
         self.cv.unclip(old);
         let f = self.foot(list);
@@ -2270,6 +2312,7 @@ impl App {
         }
         let left = if self.history.is_empty() { f.right() - self.p(PAD) } else { self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::TRASH), "Empty the box…", Act::EraseAll)]) };
         if let Some(n) = self.notice.clone() { self.foot_text(f, left, "", "", &n); return; }
+        if hint_below { return; }
         let lines = self.cv.wrap(F::Body, HINT, left - f.x - self.p(PAD * 2.0), 8).len() as i32;
         let lh = self.p(14.0 * 1.45);
         self.para(f.x + self.p(PAD), f.y + (f.h - lh * lines) / 2, left - f.x - self.p(PAD * 2.0), HINT, F::Body, t.muted, 1.45);
@@ -2400,7 +2443,9 @@ impl App {
         let w8 = self.always;
         rows.push(("Watch installations", if w8.can { vec!["Only when I start one", "Always"] } else { vec![] }, w8.on as u8, w8.words().into()));
         if w8.can && w8.on { rows.push(("After an installation", vec!["Say so", "Say nothing"], pr.tell, if pr.tell == 0 { "A small message says what was installed. Not for updates.".into() } else { "Shimatsu says nothing. What it noted is on the Watch page.".into() })); }
-        let lw = self.p(220.0);
+        // Narrow: the names only as wide as the longest needs, so the choices have room.
+        let widest = rows.iter().map(|r| self.cv.width(F::Semi, r.0)).max().unwrap_or(0) + self.p(20.0);
+        let lw = if w < self.p(640.0) { widest.min(self.p(220.0)) } else { self.p(220.0) };
         for (r, (label, choices, on, said)) in rows.iter().enumerate() {
             self.sep(main.x, y, main.w);
             y += self.p(14.0);
@@ -2408,7 +2453,11 @@ impl App {
             // Nothing to choose: the words stand in the choices' place.
             if choices.is_empty() { y += self.p(5.0); y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), said, F::Body, t.muted, 1.45) + self.p(17.0); continue; }
             let mut bx = x0 + lw + self.p(10.0);
-            for (k, c) in choices.iter().enumerate() { bx += self.button(bx, y, true, k as u8 == *on, None, c, Act::Set(r as u8, k as u8)) + self.p(8.0); }
+            for (k, c) in choices.iter().enumerate() {
+                // One that would run past the edge starts a line of its own.
+                if bx > x0 + lw + self.p(10.0) && bx + self.button_w(true, k as u8 == *on, false, c) > x0 + w { bx = x0 + lw + self.p(10.0); y += self.p(30.0 + 8.0); }
+                bx += self.button(bx, y, true, k as u8 == *on, None, c, Act::Set(r as u8, k as u8)) + self.p(8.0);
+            }
             y += self.p(30.0 + 6.0);
             y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), said, F::Body, t.muted, 1.45) + self.p(12.0);
         }

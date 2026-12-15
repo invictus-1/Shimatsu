@@ -11,6 +11,7 @@ pub const CLOSE: &str = "M6 6l12 12M18 6 6 18";
 pub const CHECK: &str = "M5 12.5l4.5 4.5L19 7.5";
 pub const DASH: &str = "M6 12h12";
 pub const RIGHT: &str = "M9 6l6 6-6 6";
+pub const LEFT: &str = "M15 6l-6 6 6 6";
 pub const DOWN: &str = "M6 9l6 6 6-6";
 pub const GRID: &str = "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z";
 pub const BROOM: &str = "M20 3l-8 8M8.5 9.5l6 6M8.5 9.5C5.5 11 4 15 3 20c5 1 10-1 11.5-4.5M7 20.3l2.5-4.3M11 19l1.5-2.5";
