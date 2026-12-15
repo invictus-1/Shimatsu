@@ -4,9 +4,11 @@
 
 **Shimatsu removes programs and cleans up what they leave behind. It says what each thing is, and what it cleaned up can come back.**
 
+[Install on Windows 11](#installing) · [Build from source](#building-it)
+
 ![What a removed program left behind, sorted by kind, with an explanation beside it](docs/leftovers.png)
 
-**[Download Shimatsu](https://github.com/invictus-1/Shimatsu/releases/latest)** · for Windows 11 · free and open source · one file of about 3.5 MB
+**[Download Shimatsu](https://github.com/invictus-1/Shimatsu/releases/latest)** · for Windows 11 · free and open source · one file of about 4 MB
 
 **Want the whole suite?** [Get Seikatsu](https://github.com/invictus-1/Seikatsu/releases/latest): one installer for every app in it.
 
@@ -17,7 +19,7 @@ You uninstall a program, and its settings, caches and startup entries stay behin
 Shimatsu does three things differently:
 
 - **It says what each thing is,** and how it knows. Only what surely belonged to the program is ticked.
-- **It deletes nothing straight away.** Files and registry entries go into a box for 30 days, and one click puts them back.
+- **It deletes nothing straight away.** Files and registry entries go into a box for 30 days, and one click puts them back. In Settings you can make it 7 or 90 days instead. Only the program's own uninstaller can remove files outside the box.
 - **It leaves your own things alone.** Nothing in Documents is ever ticked for you, even when it's clearly a program's settings.
 
 *Shimatsu* (始末) means *beginning* and *end*. It's the word for dealing with something properly and tidying up afterwards.
@@ -36,7 +38,7 @@ Shimatsu isn't signed with a paid certificate, so Windows may warn you the first
 
 To update, run a newer setup. To remove Shimatsu, use Windows' Installed apps. The box stays unless you tick **Also empty the box**.
 
-**Without installing:** `Shimatsu-Portable-<version>.exe` is the same program. It keeps its settings beside itself. The installed one is safer: in Program Files no other program can swap it for a fake.
+**Without installing:** `Shimatsu-Portable-<version>.exe` is the same program. It keeps its settings beside itself when it can write there, otherwise in your usual settings folder. Automatic watching needs the installed version. The installed one is also safer: in Program Files no other program can swap it for a fake.
 
 ## What it does
 
@@ -58,7 +60,7 @@ A matching name alone is never enough to tick something. **Look for old leftover
 
 ### Brings it back
 
-History lists everything you cleaned up. **Undo** puts it back where it was, with the same permissions. Click a line to see what's in the box. You can delete one line for good, or empty the whole box. Shimatsu asks before it does either.
+History lists everything you cleaned up. **Undo** puts it back where it was, with the same permissions. Click a line to see what's in the box. Things kept with administrator rights appear while the administrator part runs. You can delete one line for good, or empty the whole box. Shimatsu asks before it does either.
 
 ![History, with one line open and the question before deleting it for good](docs/history.png)
 
@@ -66,7 +68,7 @@ History lists everything you cleaned up. **Undo** puts it back where it was, wit
 
 ### Watches an installation
 
-Right-click a setup and choose **Install with Shimatsu**, or drop it on the window. On Windows 11 the entry is under *Show more options*. Afterwards you see everything the setup did, and you can take it all back. Shimatsu remembers the list, so removing the program later is more exact.
+Right-click a setup and choose **Install with Shimatsu**, or drop it on the window. On Windows 11 the entry is under *Show more options*. Afterwards you see everything the setup did, and you can take back what was surely its. Shimatsu remembers the list, so removing the program later is more exact.
 
 ![What a setup did, with two things that start by themselves](docs/watch.png)
 
@@ -153,3 +155,9 @@ The programs in the `src/bin` folders are tests. They only run inside Windows Sa
 [GPL 3](LICENSE) with [additional terms](ADDITIONAL-TERMS.md): you may use, study, change and share it, but not pass it off as your own. Parts by others are listed in [docs/third-party.txt](docs/third-party.txt).
 
 Found a security hole? Please read [SECURITY.md](SECURITY.md).
+
+## Part of the 生活 Suite
+
+<a href="https://github.com/invictus-1/Seikatsu/releases/latest"><img src="https://raw.githubusercontent.com/invictus-1/Seikatsu/main/docs/banner.svg" width="100%" alt="Seikatsu, one home for the whole suite"></a>
+
+[Seikatsu](https://github.com/invictus-1/Seikatsu) lets you choose, install and update the suite's apps in one place.
