@@ -214,6 +214,12 @@ impl Mind<'_> {
     }
 
     /// The program's own new folder with all in it, and another new one called exactly like it.
+    ///
+    /// When one program's folder lies inside another's (`one_program_inside_anothers_folder`), the deepest home wins for
+    /// what is in it, but the outer folder itself stays certain for the outer program, the inner one inside it. Here
+    /// nothing keeps the inner program safe: only the last check before removal does (`path` in core's rules.rs refuses
+    /// a folder that holds another installed program's folder), as long as the inner program is in Windows' list with
+    /// its folder.
     fn folders(&mut self, places: &[String]) {
         for i in 0..self.things.len() {
             if !matches!(self.things[i].what, What::Dir | What::File) { continue; }
