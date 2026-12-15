@@ -438,3 +438,24 @@ fn at_300_percent_nothing_runs_off_or_onto_something() {
     a.render();
     assert!(!a.narrow && !a.side && a.spot(Act::Side(false)).is_none() && a.spot(Act::Find).is_some());
 }
+/// Registry Editor only at a whole key under one of the registry's roots, and only for a real leftover.
+#[test]
+fn registry_editor_opens_only_at_a_key() {
+    use super::regkey;
+    assert_eq!(regkey(r"Registry, HKEY_CURRENT_USER\Software\Made-up Lantern").as_deref(), Some(r"HKEY_CURRENT_USER\Software\Made-up Lantern"));
+    assert_eq!(regkey(r"Registry, hkey_local_machine\SOFTWARE\Kite\").as_deref(), Some(r"hkey_local_machine\SOFTWARE\Kite"));
+    for bad in [r"C:\Program Files\Lantern", "Registry, 1 entry", r"Registry, HKEY_CURRENT_USERX\Software", "Registry, HKEY_CURRENT_USER\\Soft\nware", r"Scheduled task, \Lantern"] { assert_eq!(regkey(bad), None, "{bad}"); }
+    let (mut a, _asked, _tell) = window(1320, 812, 1.0);
+    a.groups = App::new(1.0).groups;
+    a.page = Page::Leftovers;
+    a.item = (0, 0);
+    a.groups[0].items[0].place = r"Registry, HKEY_CURRENT_USER\Software\Made-up Lantern".into();
+    a.groups[0].items[0].folder = false;
+    a.act(Act::Regedit(1));
+    assert!(a.after.iter().any(|x| matches!(x, After::Regedit(k) if k == r"HKEY_CURRENT_USER\Software\Made-up Lantern")));
+    // A folder has no such line.
+    a.after.clear();
+    a.groups[0].items[0].place = r"C:\made up\Lantern".into();
+    a.act(Act::Regedit(1));
+    assert!(a.after.is_empty());
+}

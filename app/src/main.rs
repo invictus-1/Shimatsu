@@ -139,6 +139,7 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
                         windows_sys::Win32::UI::Shell::ShellExecuteW(h, open.as_ptr(), to.as_ptr(), null(), null(), SW_SHOWNORMAL);
                     }
                 }
+                After::Regedit(k) => open_regedit(h, &k),
                 After::RemoveMe => { if let Some(e) = setup::installed() { let _ = std::process::Command::new(e).arg("--uninstall").spawn(); } }
             }
         }
@@ -905,6 +906,17 @@ fn copy_text(h: HWND, s: &str) -> bool {
         }
         CloseClipboard();
         done
+    }
+}
+/// Registry Editor opens where it was last, so that is set first: the way Sysinternals' RegJump does it. A new
+/// window of it, as one already open wouldn't move. Windows asks for administrator rights as it always does.
+fn open_regedit(h: HWND, key: &str) {
+    use windows_sys::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let last = wide(&format!(r"Computer\{key}"));
+    let (open, exe, args) = (wide("open"), wide(&format!(r"{}\regedit.exe", shimatsu_core::here::windows())), wide("-m"));
+    unsafe {
+        if RegSetKeyValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit"), w!("LastKey"), REG_SZ, last.as_ptr() as *const _, last.len() as u32 * 2) != 0 { return; }
+        windows_sys::Win32::UI::Shell::ShellExecuteW(h, open.as_ptr(), exe.as_ptr(), args.as_ptr(), null(), SW_SHOWNORMAL);
     }
 }
 fn show_in_explorer(p: &str) {

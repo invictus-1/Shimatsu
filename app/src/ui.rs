@@ -33,6 +33,8 @@ pub enum Act {
     No, Min, Max, Close, Page(Page), Find,
     /// Shows the pane instead of the list (true), or the list again, where there's no room for both.
     Side(bool),
+    /// Registry Editor at the place of a leftover (1) or of a watched thing (2).
+    Regedit(u8),
     Filter(usize), Pick(usize), Tick(usize), Uninstall, UninstallOne, Clear, Stop,
     Group(usize), GroupTick(usize), Item(usize, usize), ItemTick(usize, usize), CleanUp, KeepAll,
     Undo(usize), Theme(usize), Start(usize), TakeBack, KeepIt, TurnOff(usize), Nothing,
@@ -82,7 +84,8 @@ pub enum After { Command(u32), Title, Quit, /// Shows this in File Explorer: a f
     Web, /// The settings changed, so they're saved.
     Save, /// A newer setup, downloaded and signed by the suite's key: opened, and this window closes for it.
     RunSetup(std::path::PathBuf), /// A release's page on Shimatsu's own GitHub, in the browser.
-    Release(String) }
+    Release(String), /// Registry Editor, opened at this key.
+    Regedit(String) }
 
 /// The right-click menu: where it opens, its lines, and the line picked with the keyboard.
 #[derive(Clone, Debug)]
@@ -122,6 +125,12 @@ pub fn commas(n: usize) -> String {
     s.bytes().enumerate().flat_map(|(i, b)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([b as char])).collect()
 }
 /// Where a thing is, as it can be pasted: without the words in front of it.
+/// A place in the registry, as Registry Editor can go to it. Only a whole name under one of the registry's roots.
+pub fn regkey(place: &str) -> Option<String> {
+    let k = place.strip_prefix("Registry, ")?;
+    let root = ["HKEY_CURRENT_USER", "HKEY_LOCAL_MACHINE", "HKEY_USERS", "HKEY_CLASSES_ROOT", "HKEY_CURRENT_CONFIG"].iter().find(|r| k.get(..r.len()).is_some_and(|h| h.eq_ignore_ascii_case(r)))?;
+    (k.len() < 2000 && (k.len() == root.len() || k[root.len()..].starts_with('\\')) && !k.chars().any(char::is_control)).then(|| k.trim_end_matches('\\').to_string())
+}
 fn location(place: &str) -> String { ["Registry, ", "Scheduled task, "].iter().find_map(|p| place.strip_prefix(p)).unwrap_or(place).to_string() }
 
 /// The problem log as it was when the page was opened: what is copied is what can be seen.
@@ -711,6 +720,11 @@ impl App {
             Act::Open(1) => { if let Some(it) = self.groups.get(self.item.0).and_then(|g| g.items.get(self.item.1)) { if it.folder { self.after.push(After::Show(it.place.clone())); } } }
             Act::Open(3) => { if let Some(e) = self.starts.get(self.start).and_then(|s| s.entry.as_ref()) { if !e.path.is_empty() { self.after.push(After::Show(e.path.clone())); } } }
             Act::Open(_) => { if let Some(it) = self.wsel.and_then(|i| self.witems.get(i)) { if it.folder { self.after.push(After::Show(it.place.clone())); } } }
+            Act::Regedit(which) => {
+                if !self.is_live() { return; }
+                let place = if which == 1 { self.groups.get(self.item.0).and_then(|g| g.items.get(self.item.1)).map(|i| i.place.clone()) } else { self.wsel.and_then(|i| self.witems.get(i)).map(|i| i.place.clone()) };
+                if let Some(k) = place.as_deref().and_then(regkey) { self.after.push(After::Regedit(k)); }
+            }
             Act::Copy(k) => {
                 let s = match k {
                     0 => self.progs.get(self.sel).map(|p| p.folder.clone()),
@@ -942,11 +956,13 @@ impl App {
                 let Some(it) = self.groups.get(g).and_then(|gr| gr.items.get(i)).cloned() else { return };
                 if !it.locked { items.push((if it.ticked { "Untick".into() } else { "Tick, to clean it up".into() }, Act::ItemTick(g, i))); }
                 if it.folder && self.is_live() { items.push((disk(&it.place).into(), Act::Open(1))); }
+                if self.is_live() && regkey(&it.place).is_some() { items.push(("Open in Registry Editor".into(), Act::Regedit(1))); }
                 items.push(("Copy where it is".into(), Act::Copy(1)));
             }
             Act::WRow(i) => {
                 let Some(it) = self.witems.get(i).cloned() else { return };
                 if it.folder { items.push((disk(&it.place).into(), Act::Open(2))); }
+                if regkey(&it.place).is_some() { items.push(("Open in Registry Editor".into(), Act::Regedit(2))); }
                 items.push(("Copy where it is".into(), Act::Copy(2)));
             }
             Act::HRow(i) | Act::Undo(i) | Act::Erase(i) => {
@@ -1936,6 +1952,8 @@ impl App {
         if it.folder {
             let label = if std::path::Path::new(&it.place).is_dir() { "Open folder" } else { "Show in Explorer" };
             bx += self.button(bx, y, true, false, None, label, if live { Act::Open(which) } else { Act::Nothing }) + self.p(8.0);
+        } else if live && regkey(&it.place).is_some() {
+            bx += self.button(bx, y, true, false, None, "Open in Registry Editor", Act::Regedit(which)) + self.p(8.0);
         }
         let copied = self.copied.is_some_and(|c| c.0 == which && c.1.elapsed().as_secs_f32() < 1.5);
         self.button(bx, y, true, false, if copied { Some(ic::CHECK) } else { None }, if copied { "Copied" } else { "Copy where it is" }, if live { Act::Copy(which) } else { Act::Nothing });
