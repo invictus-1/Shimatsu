@@ -1121,9 +1121,12 @@ impl App {
 
     fn rail(&mut self) {
         let t = self.t();
-        let (top, pad, gap, ih) = (self.p(TOP), self.p(6.0), self.p(4.0), self.p(60.0));
+        let (top, pad, gap) = (self.p(TOP), self.p(6.0), self.p(4.0));
         let w = self.p(RAIL) - pad * 2;
         let bottom = self.cv.h - pad;
+        // When Windows can't fit our minimum height, share the room with Settings.
+        let rows = PAGES.len() as i32;
+        let ih = self.p(60.0).min((bottom - top - pad - gap * (rows - 1)) / rows).max(1);
         for (i, (pg, name, path)) in PAGES.into_iter().enumerate() {
             let y = if pg == Page::Settings { bottom - ih } else { top + pad + i as i32 * (ih + gap) };
             let r = R::new(pad, y, w, ih);
@@ -2491,6 +2494,23 @@ mod tests {
         assert!(!a.busy() && a.find.is_empty() && a.notice.is_some() && a.progs[0].ticked);
         a.act(Act::Uninstall);
         assert!(a.busy());
+    }
+    #[test]
+    fn the_six_pages_have_separate_buttons_on_a_short_screen() {
+        for (w, h, scale) in [(1040, 600, 1.0), (1920, 1040, 2.0), (1920, 1040, 3.0), (1920, 1080, 3.0)] {
+            let mut a = App::new(scale);
+            a.cv.resize(w, h);
+            a.render();
+            let mut end = a.p(TOP);
+            for (pg, name, _) in PAGES {
+                let action = Act::Page(pg);
+                let r = a.hits.iter().find(|(_, b)| *b == action).unwrap().0;
+                assert!(r.y >= end && r.bottom() <= h && r.h >= a.p(38.0), "{h} {name}");
+                let (x, y) = a.spot(action).unwrap();
+                assert_eq!(a.at(x, y), Some(action), "{h} {name}");
+                end = r.bottom();
+            }
+        }
     }
     #[test]
     fn f5_reads_the_list_again_once() {
