@@ -32,6 +32,30 @@ fn damaged_text_does_no_harm() {
     let r = Record::parse(old).unwrap();
     assert!(r.auto == Auto::No && r.traced && r.adds.is_empty() && r.entries.len() == 1);
 }
+/// A list cut anywhere, say by a damaged disk, never gives what's in it to another program, nor makes anything more
+/// certain than it was. "Lantern 2" cut short is "Lantern", another program's entry.
+#[test]
+fn a_cut_list_gives_nothing_to_another_program() {
+    use shimatsu_core::names::w;
+    let key = |n: &str| format!(r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{n}");
+    let mut base = list("a.txt", "", 20, vec![entry("C:\\Lantern 2\\a.exe".into(), Sure::Certain, 1), entry("C:\\x".into(), Sure::Probably, 2)]);
+    base.keys = vec![key("Lantern 2")];
+    let mut update = list("b.txt", "a.txt", 40, vec![entry("C:\\Lantern 2\\b.dll".into(), Sure::Certain, 3), entry("C:\\x".into(), Sure::Probably, 4)]);
+    update.keys = vec![key("Lantern 2")];
+    let sure = |r: &Record, p: &str| r.entries.iter().find(|e| e.path == p).map(|e| e.sure);
+    for (cut_one, keep) in [(base.clone(), update.clone()), (update.clone(), base.clone())] {
+        let whole = cut_one.text();
+        for i in 0..whole.len() {
+            let Some(mut r) = whole.get(..i).and_then(Record::parse) else { continue };
+            r.file = cut_one.file.clone();
+            for e in &r.entries { assert_eq!(Some(e.sure), sure(&cut_one, &e.path), "cut at {i}: {e:?}"); }
+            let out = together(vec![r, keep.clone()]);
+            assert!(out.iter().flat_map(|r| &r.keys).all(|k| *k == key("Lantern 2")), "cut at {i}: {:?}", out.iter().map(|r| &r.keys).collect::<Vec<_>>());
+            assert!(of(&[w(&key("Lantern"))], &out).is_none(), "cut at {i}");
+            for r in &out { for e in &r.entries { assert!(e.sure != Sure::Certain || e.path.starts_with("C:\\Lantern 2\\"), "cut at {i}: {e:?}"); } }
+        }
+    }
+}
 /// A year of a program that updates itself every other day, with a new folder each time.
 #[test]
 fn a_year_of_updates_is_quick() {

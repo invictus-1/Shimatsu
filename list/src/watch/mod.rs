@@ -306,7 +306,9 @@ impl Record {
         for e in &self.entries { o.push(format!("{}\t{}\t{}\t{}\t{}\t{}", e.sure.letter(), if e.new { '+' } else { '~' }, e.what.letter(), e.mark, esc(&e.path), esc(&e.why))); }
         o.join("\n") + "\n"
     }
+    /// `None` if it was cut off in the middle of a line: a name cut short can be another program's.
     pub fn parse(t: &str) -> Option<Record> {
+        if !t.ends_with('\n') { return None; }
         let mut l = t.lines();
         if l.next()? != HEAD { return None; }
         let mut r = Record::default();
