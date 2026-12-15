@@ -2452,19 +2452,23 @@ impl App {
         let rows = (THEMES.len() as i32 + per - 1) / per;
         y += rows * (ch + gap) + self.p(10.0);
         let pr = self.prefs;
-        let mut rows: Vec<(&str, Vec<&str>, u8, String)> = vec![
-            ("Animations", vec!["Like Windows", "Off"], pr.motion, if pr.motion == 1 { "Nothing moves.".into() } else if self.sys_smooth { "On, because they're on in Windows.".into() } else { "Off, because they're off in Windows.".into() }),
-            ("Removed things stay", vec!["7 days", "30 days", "90 days"], pr.keep, format!("In the box for {} days, so Undo can bring them back. Then they're deleted.", pr.days())),
-            ("Ticked for you", vec!["What is surely its own", "Nothing"], pr.tick, if pr.tick == 0 { "Leftovers that surely belonged to the program are ticked, ready to clean up.".into() } else { "Nothing is ticked. You tick each leftover yourself.".into() }),
-            ("Uninstallers", vec!["Show their windows", "Quiet for several", "Quiet when they can"], pr.quiet, match pr.quiet { 0 => "Each uninstaller asks its own questions, also when you pick several.".into(), 1 => "One program: its uninstaller asks its questions. Several: they run quietly, one after the other.".into(), _ => "Uninstallers run without their questions, where the program allows it.".into() }),
+        // Each row: its number for Act::Set, its name, its choices, the one chosen, and what that means.
+        let mut rows: Vec<(u8, &str, Vec<&str>, u8, String)> = vec![
+            (0, "Animations", vec!["Like Windows", "Off"], pr.motion, if pr.motion == 1 { "Nothing moves.".into() } else if self.sys_smooth { "On, because they're on in Windows.".into() } else { "Off, because they're off in Windows.".into() }),
+            (1, "Removed things stay", vec!["7 days", "30 days", "90 days"], pr.keep, format!("In the box for {} days, so Undo can bring them back. Then they're deleted.", pr.days())),
+            (2, "Ticked for you", vec!["What is surely its own", "Nothing"], pr.tick, if pr.tick == 0 { "Leftovers that surely belonged to the program are ticked, ready to clean up.".into() } else { "Nothing is ticked. You tick each leftover yourself.".into() }),
+            (3, "Uninstallers", vec!["Show their windows", "Quiet for several", "Quiet when they can"], pr.quiet, match pr.quiet { 0 => "Each uninstaller asks its own questions, also when you pick several.".into(), 1 => "One program: its uninstaller asks its questions. Several: they run quietly, one after the other.".into(), _ => "Uninstallers run without their questions, where the program allows it.".into() }),
         ];
         let w8 = self.always;
-        rows.push(("Watch installations", if w8.can { vec!["Only when I start one", "Always"] } else { vec![] }, w8.on as u8, w8.words().into()));
-        if w8.can && w8.on { rows.push(("After an installation", vec!["Say so", "Say nothing"], pr.tell, if pr.tell == 0 { "A small message says what was installed. Not for updates.".into() } else { "Shimatsu says nothing. What it noted is on the Watch page.".into() })); }
+        rows.push((4, "Watch installations", if w8.can { vec!["Only when I start one", "Always"] } else { vec![] }, w8.on as u8, w8.words().into()));
+        if w8.can && w8.on { rows.push((5, "After an installation", vec!["Say so", "Say nothing"], pr.tell, if pr.tell == 0 { "A small message says what was installed. Not for updates.".into() } else { "Shimatsu says nothing. What it noted is on the Watch page.".into() })); }
+        // Updates goes through this same loop: drawn by a loop of its own, rustc 1.99's LLVM crashed on it in release
+        // builds ("SmallVector unable to grow").
+        rows.push((9, "Updates", vec!["Once a day", "Only when I ask"], pr.updates, self.update_words()));
         // Narrow: the names only as wide as the longest needs, so the choices have room.
-        let widest = rows.iter().map(|r| self.cv.width(F::Semi, r.0)).max().unwrap_or(0) + self.p(20.0);
+        let widest = rows.iter().map(|r| self.cv.width(F::Semi, r.1)).max().unwrap_or(0) + self.p(20.0);
         let lw = if w < self.p(640.0) { widest.min(self.p(220.0)) } else { self.p(220.0) };
-        for (r, (label, choices, on, said)) in rows.iter().enumerate() {
+        for (r, label, choices, on, said) in rows.iter() {
             self.sep(main.x, y, main.w);
             y += self.p(14.0);
             self.cv.text(F::Semi, R::new(x0, y, lw, self.p(30.0)), t.ink, label);
@@ -2474,12 +2478,12 @@ impl App {
             for (k, c) in choices.iter().enumerate() {
                 // One that would run past the edge starts a line of its own.
                 if bx > x0 + lw + self.p(10.0) && bx + self.button_w(true, k as u8 == *on, false, c) > x0 + w { bx = x0 + lw + self.p(10.0); y += self.p(30.0 + 8.0); }
-                bx += self.button(bx, y, true, k as u8 == *on, None, c, Act::Set(r as u8, k as u8)) + self.p(8.0);
+                bx += self.button(bx, y, true, k as u8 == *on, None, c, Act::Set(*r, k as u8)) + self.p(8.0);
             }
             y += self.p(30.0 + 6.0);
             y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), said, F::Body, t.muted, 1.45) + self.p(12.0);
         }
-        y = self.updates_row(main, x0, w, lw, y);
+        y = self.updates_row(x0, w, lw, y);
         self.sep(main.x, y, main.w);
         let rh = self.p(52.0);
         self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "Problems");
@@ -2501,23 +2505,10 @@ impl App {
         self.cv.text(F::Body, R::new(bx + b, y, w - lw - self.p(10.0) - b, rh), t.muted, &said);
         self.ends(y + rh, main.bottom());
     }
-    /// "Updates" in Settings: how often to ask, the button to ask now, and what came of it.
-    fn updates_row(&mut self, main: R, x0: i32, w: i32, lw: i32, mut y: i32) -> i32 {
+    /// What "Updates" in Settings says: how often Shimatsu asks, or what came of asking.
+    fn update_words(&self) -> String {
         use live::Up;
-        let t = self.t();
-        self.sep(main.x, y, main.w);
-        y += self.p(14.0);
-        self.cv.text(F::Semi, R::new(x0, y, lw, self.p(30.0)), t.ink, "Updates");
-        let mut bx = x0 + lw + self.p(10.0);
-        for (k, c) in ["Once a day", "Only when I ask"].iter().enumerate() { bx += self.button(bx, y, true, k as u8 == self.prefs.updates, None, c, Act::Set(9, k as u8)) + self.p(8.0); }
-        let asking = matches!(self.update, Some(Up::Checking | Up::Fetching));
-        // On a narrow or very large screen it goes on a line of its own.
-        let cw = self.p(24.0) + self.cv.width(F::Semi, "Check now");
-        let (cx, cy) = if bx + self.p(8.0) + cw <= x0 + w { (bx + self.p(8.0), y) } else { y += self.p(30.0 + 8.0); (x0 + lw + self.p(10.0), y) };
-        if !asking { self.button(cx, cy, true, false, None, "Check now", Act::Check); }
-        y += self.p(30.0 + 6.0);
-        let (x, pw) = (x0 + lw + self.p(10.0), w - lw - self.p(10.0));
-        let said = match &self.update {
+        match &self.update {
             None | Some(Up::Fresh(true) | Up::Failed(_, true)) => if self.prefs.updates == 0 { "Once a day, while this window is open, Shimatsu asks GitHub whether there's a newer version. It only tells you: nothing is downloaded or installed without your click.".to_string() } else { "Shimatsu asks GitHub only when you press Check now. Nothing is downloaded or installed without your click.".to_string() },
             Some(Up::Checking) => "Asking GitHub…".into(),
             Some(Up::Fresh(false)) => format!("Shimatsu {} is the newest version.", crate::setup::VERSION),
@@ -2525,8 +2516,17 @@ impl App {
             Some(Up::Fetching) => "Downloading, and checking that it's signed as Shimatsu's…".into(),
             Some(Up::Ready(_)) => "Opening the setup. Shimatsu closes so it can be updated.".into(),
             Some(Up::Newer(r, _)) => format!("Shimatsu {} is out. You have {}.", r.version, crate::setup::VERSION),
-        };
-        y += self.para(x, y, pw, &said, F::Body, if matches!(self.update, Some(Up::Newer(..))) { t.ink } else { t.muted }, 1.45) + self.p(12.0);
+        }
+    }
+    /// Under "Updates" in Settings: the button to ask now, and a newer version's news.
+    fn updates_row(&mut self, x0: i32, w: i32, lw: i32, mut y: i32) -> i32 {
+        use live::Up;
+        let t = self.t();
+        let (x, pw) = (x0 + lw + self.p(10.0), w - lw - self.p(10.0));
+        if !matches!(self.update, Some(Up::Checking | Up::Fetching)) {
+            self.button(x, y, true, false, None, "Check now", Act::Check);
+            y += self.p(30.0 + 14.0);
+        }
         if let Some(Up::Newer(r, _)) = self.update.clone() {
             // What's new, as its page says it: a few plain lines.
             let lines: Vec<String> = r.notes.lines().map(|l| shimatsu_list::clean(l.trim_start_matches(['#', '*', '-', ' ', '>']).replace("**", "").as_str())).filter(|l| !l.is_empty()).take(10).collect();
