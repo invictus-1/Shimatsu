@@ -150,8 +150,9 @@ pub fn look(what: &str) -> i32 {
 
 /// What it noted since the last message.
 static FRESH: Mutex<Vec<keep::Noted>> = Mutex::new(vec![]);
-/// The list the message on the screen is about.
-static SAID: Mutex<String> = Mutex::new(String::new());
+/// The lists its messages told of since the last click. Windows doesn't say which message was clicked: with two
+/// quickly, a click on the older would otherwise open the newer.
+static SAID: Mutex<Vec<String>> = Mutex::new(vec![]);
 static OPENED: Mutex<Option<Instant>> = Mutex::new(None);
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static THREAD: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -294,7 +295,7 @@ unsafe fn tell(h: HWND) {
     let v = FRESH.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default();
     if !crate::tells() { return; }
     let Some((title, text)) = message(&v) else { return };
-    if let Ok(mut s) = SAID.lock() { *s = if let [a] = &v[..] { a.file.clone() } else { String::new() }; }
+    if let Ok(mut s) = SAID.lock() { told(&mut s, &v); }
     try_log(&format!("said: {title} | {text}"));
     let mut n: NOTIFYICONDATAW = std::mem::zeroed();
     // Windows keeps it back while the person doesn't want to be disturbed. No sound.
@@ -304,6 +305,13 @@ unsafe fn tell(h: HWND) {
     put(&mut n.szInfo, &text);
     Shell_NotifyIconW(NIM_MODIFY, &n);
 }
+/// Adds what a message tells of. The last twenty are enough.
+pub fn told(said: &mut Vec<String>, v: &[keep::Noted]) {
+    for n in v { if !said.contains(&n.file) { said.push(n.file.clone()); } }
+    if said.len() > 20 { said.drain(..said.len() - 20); }
+}
+/// What a click on a message opens: one list, or the page with all of them marked. Then it begins anew.
+pub fn clicked(said: &mut Vec<String>) -> String { std::mem::take(said).join("|") }
 unsafe fn drop_icon(h: HWND) { let mut n: NOTIFYICONDATAW = std::mem::zeroed(); (n.cbSize, n.hWnd, n.uID) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1); Shell_NotifyIconW(NIM_DELETE, &n); }
 
 unsafe fn menu(h: HWND, x: i32, y: i32) {
@@ -350,7 +358,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             match (lp & 0xffff) as u32 {
                 // A click, or Enter on it.
                 NIN_SELECT | NIN_KEYSELECT => choose(h, OPEN),
-                NIN_BALLOONUSERCLICK => { let f = SAID.lock().map(|s| s.clone()).unwrap_or_default(); open(&[NOTED, &f]); }
+                NIN_BALLOONUSERCLICK => { let f = SAID.lock().map(|mut s| clicked(&mut s)).unwrap_or_default(); open(&[NOTED, &f]); }
                 WM_CONTEXTMENU => menu(h, wp as i16 as i32, (wp >> 16) as i16 as i32),
                 _ => {}
             }

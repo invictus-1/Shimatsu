@@ -214,6 +214,8 @@ pub struct App {
     /// What the setup did, as rows, and the one in the pane.
     pub witems: Vec<Item>,
     pub wsel: Option<usize>,
+    /// Lists the messages beside the clock told of, marked on the Watch page.
+    pub fresh: Vec<std::path::PathBuf>,
     /// The kept list that was asked for and hasn't come yet. Comes it later than the person waited, it isn't shown.
     opening: Option<std::path::PathBuf>,
     /// Where the mouse is, and since when it is over the same thing: a tip shows after a moment.
@@ -341,7 +343,7 @@ impl App {
             hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
             live: None, real: vec![], loading: false, kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
-            witems: vec![], wsel: None, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
+            witems: vec![], wsel: None, fresh: vec![], opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
         }
     }
     /// The real window: the real list, really removed. The worker reads the list first.
@@ -534,15 +536,25 @@ impl App {
         self.always = crate::tray::state().after(self.always);
         if self.page == Page::Watch && !self.busy() { self.ask(Ask::Records); }
     }
-    /// What the tray part noted, after a click on its message. `file`: the name of the list, or nothing for the page.
-    pub fn show_noted(&mut self, file: &str) {
+    /// What the tray part noted, after a click on its message. `files`: the names of the lists, between |, or nothing
+    /// for the page. One list is opened; several are marked on the page, as nobody can tell which message was clicked.
+    pub fn show_noted(&mut self, files: &str) {
         if self.busy() || !self.is_live() { return; }
         self.act(Act::Page(Page::Watch));
         (self.watched, self.wsel, self.notice) = (None, None, None);
         // Only a name Shimatsu gives, in its own folder.
         let number = |s: &str| !s.is_empty() && s.len() < 20 && s.bytes().all(|b| b.is_ascii_digit());
-        if !file.strip_suffix(".txt").and_then(|n| n.split_once('-')).is_some_and(|(a, b)| number(a) && number(b)) { return; }
-        self.open_list(shimatsu_list::watch::folder().join(file));
+        let mut v: Vec<std::path::PathBuf> = vec![];
+        for f in files.split('|').take(20) {
+            if !f.strip_suffix(".txt").and_then(|n| n.split_once('-')).is_some_and(|(a, b)| number(a) && number(b)) { continue; }
+            let f = shimatsu_list::watch::folder().join(f);
+            if !v.contains(&f) { v.push(f); }
+        }
+        match v.len() {
+            0 => {}
+            1 => self.open_list(v.remove(0)),
+            n => { self.notice = Some(format!("Shimatsu noted {n} installations. Their lists are marked on the left.")); self.fresh = v; }
+        }
     }
     /// Looking at what of it is still there can take a few seconds. Pressed twice, it's asked for once.
     fn open_list(&mut self, file: std::path::PathBuf) {
@@ -608,7 +620,7 @@ impl App {
             Act::Page(p) => {
                 if self.busy() { return; }
                 self.sure = None; self.opened = None; self.opening = None;
-                if p != self.page { self.notice = None; self.page_at = Some(std::time::Instant::now()); }
+                if p != self.page { self.notice = None; self.fresh.clear(); self.page_at = Some(std::time::Instant::now()); }
                 self.problems = None;
                 self.legal = None;
                 self.page = p; self.scroll = 0.0; self.finding = false; self.find.clear();
@@ -1946,6 +1958,8 @@ impl App {
                 if r.bottom() < body.y || r.y > body.bottom() { y += rh; continue; }
                 let rec = { let a = &self.records[i]; shimatsu_list::watch::Record { entries: vec![], adds: String::new(), keys: vec![], busy: vec![], setup: a.setup.clone(), name: a.name.clone(), traced: a.traced, auto: a.auto, joined: a.joined, start: a.start, ..Default::default() } };
                 if self.hot(Act::ShowRecord(i)) { self.cv.fill(r, t.raised); }
+                // Told of by a message beside the clock: a mark along its edge.
+                if self.fresh.contains(&self.records[i].file) { self.cv.fill(R::new(list.x, y + self.p(6.0), self.p(4.0), rh - self.p(12.0)), t.accent); }
                 self.hit(r, Act::ShowRecord(i));
                 let name = rec.setup_name();
                 let s = self.p(26.0);

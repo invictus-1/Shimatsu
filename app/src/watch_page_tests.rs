@@ -342,3 +342,34 @@ fn updates_are_only_told() {
     a.act(Act::Check);
     assert_eq!(asked.try_iter().filter(|x| matches!(x, Ask::Check(false))).count(), 1);
 }
+/// Two messages quickly: Windows doesn't say which was clicked, so both lists are marked, and neither is opened for
+/// the other. One message opens its own list.
+#[test]
+fn two_messages_quickly_mark_both_lists() {
+    use shimatsu_list::watch::keep::Noted;
+    let noted = |f: &str| Noted { key: String::new(), certain: 1, unsure: 0, name: "Lantern".into(), first: true, file: f.into() };
+    let mut said = vec![];
+    crate::tray::told(&mut said, &[noted("5-0.txt")]);
+    crate::tray::told(&mut said, &[noted("6-0.txt"), noted("5-0.txt")]);
+    let f = crate::tray::clicked(&mut said);
+    assert_eq!(f, "5-0.txt|6-0.txt");
+    assert!(said.is_empty());
+    let (mut a, asked, _tell) = window(1320, 812, 1.0);
+    a.page = Page::Programs;
+    let at = |n: &str| shimatsu_list::watch::folder().join(n);
+    a.records = vec![Record { file: at("6-0.txt"), ..list("Kite", 6) }, Record { file: at("5-0.txt"), ..list("Lantern", 5) }, Record { file: at("4-0.txt"), ..list("Bell", 4) }];
+    a.show_noted(&f);
+    assert_eq!(a.page, Page::Watch);
+    assert!(opened(&asked).is_empty());
+    assert_eq!(a.fresh, [at("5-0.txt"), at("6-0.txt")]);
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains('2')));
+    a.render();
+    // Leaving the page forgets the marks.
+    a.act(Act::Page(Page::Programs));
+    assert!(a.fresh.is_empty());
+    // One message, one list; a name Shimatsu doesn't give is left out.
+    crate::tray::told(&mut said, &[noted("7-0.txt")]);
+    a.show_noted(&(crate::tray::clicked(&mut said) + r"|..\x.txt"));
+    assert_eq!(opened(&asked), ["7-0.txt"]);
+    assert!(a.fresh.is_empty());
+}
