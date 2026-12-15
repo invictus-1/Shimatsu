@@ -5,6 +5,7 @@ pub mod classic;
 pub mod command;
 pub mod disk;
 pub mod find;
+pub mod kept;
 pub mod size;
 pub mod store;
 pub mod used;

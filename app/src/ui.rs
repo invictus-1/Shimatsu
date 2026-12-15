@@ -174,6 +174,8 @@ pub struct App {
     pub live: Option<Live>,
     pub real: Vec<shimatsu_list::Program>,
     pub loading: bool,
+    /// The rows are the list kept from last time, shown until the fresh one comes. Nothing can be removed by them.
+    pub kept: bool,
     /// What the worker is doing now, while removing or cleaning.
     pub stage: Option<Stage>,
     /// The last round of removing: each program, how it went, and what stayed.
@@ -328,7 +330,7 @@ impl App {
             turned_off: [false; 2], start: 0, room: 0.0, scroll: 0.0, queue: vec![], going: None, removed: 0, stopping: false,
             hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
-            live: None, real: vec![], loading: false, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
+            live: None, real: vec![], loading: false, kept: false, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
             witems: vec![], wsel: None, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
         }
     }
@@ -357,10 +359,25 @@ impl App {
             };
             if moved { self.hits.clear(); self.press = None; self.menu = None; }
             match n {
-                News::Listed(all) => {
-                    let keep = self.progs.get(self.sel).map(|p| p.name.clone());
+                News::Kept(all) => {
                     self.progs = all.iter().enumerate().map(|(i, p)| prog_of(i, p)).collect();
                     self.real = all;
+                    self.kept = true;
+                    if self.loading { self.page_at = Some(std::time::Instant::now()); }
+                    self.loading = false;
+                    self.sel = 0;
+                }
+                News::Guarded(g) => { for (p, g) in self.real.iter_mut().zip(g) { p.guarded = g; } }
+                // Read again only when nothing is going on here: otherwise it comes when the Programs page is opened again.
+                News::Changed => { if self.page == Page::Programs && !self.busy() && !self.loading && self.menu.is_none() { self.ask(Ask::List); } }
+                News::Listed(all) => {
+                    let keep = self.progs.get(self.sel).map(|p| p.name.clone());
+                    // What was ticked stays ticked, if it's still there.
+                    let ticked: Vec<&shimatsu_list::Program> = self.progs.iter().filter(|p| p.ticked).filter_map(|p| p.real.and_then(|i| self.real.get(i))).collect();
+                    let progs: Vec<Prog> = all.iter().enumerate().map(|(i, p)| Prog { ticked: !self.kept && ticked.iter().any(|t| shimatsu_list::kept::same(t, p)), ..prog_of(i, p) }).collect();
+                    self.progs = progs;
+                    self.real = all;
+                    self.kept = false;
                     if self.loading { self.page_at = Some(std::time::Instant::now()); }
                     self.loading = false;
                     self.sel = keep.and_then(|k| self.progs.iter().position(|p| p.name == k)).unwrap_or(0);
@@ -724,6 +741,7 @@ impl App {
     /// and the rows go afterwards, for the ones that really went.
     fn begin(&mut self, keys: Vec<String>) {
         if self.busy() || keys.is_empty() { return; }
+        if self.kept && self.is_live() { self.notice = Some("One moment: Shimatsu is checking the list first. Then press it again.".into()); return; }
         if let Some(l) = &self.live {
             // Shimatsu can't go on working while it's being removed, so that's a job of its own.
             let own = |p: &Prog| p.real.and_then(|i| self.real.get(i)).is_some_and(|p| crate::setup::is_me(&p.remove));

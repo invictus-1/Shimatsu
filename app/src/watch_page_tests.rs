@@ -260,3 +260,47 @@ fn a_program_that_is_gone_meanwhile_does_not_wait_for_ever() {
     a.news();
     assert!(a.watched.is_none());
 }
+
+/// The list kept from last time is only shown. Nothing is removed by it, and nothing ticked on it stays ticked.
+#[test]
+fn the_kept_list_is_only_for_showing() {
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Programs;
+    tell.send(News::Kept(vec![program("Lantern"), program("Maple")])).unwrap();
+    a.news();
+    assert!(a.kept && a.progs.len() == 2);
+    a.progs[0].ticked = true;
+    a.begin(vec!["#0".into()]);
+    assert!(!asked.try_iter().any(|x| matches!(x, Ask::Remove(..))), "removed by the kept list");
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("checking the list")));
+    // The fresh list: another program is in the same place, and nothing is ticked.
+    tell.send(News::Listed(vec![program("Birch"), program("Lantern")])).unwrap();
+    a.news();
+    assert!(!a.kept && a.progs.iter().all(|p| !p.ticked));
+    // Ticked on the fresh list, it stays ticked when the list is read again.
+    a.progs[1].ticked = true;
+    tell.send(News::Listed(vec![program("Lantern"), program("Birch")])).unwrap();
+    a.news();
+    assert_eq!(a.progs.iter().map(|p| (p.name.as_str(), p.ticked)).collect::<Vec<_>>(), [("Lantern", true), ("Birch", false)]);
+    a.notice = None;
+    a.begin(vec!["#0".into()]);
+    assert!(asked.try_iter().any(|x| matches!(x, Ask::Remove(p, _) if p.len() == 1 && p[0].name == "Lantern")));
+}
+/// Windows' list changed: read again on the Programs page when nothing is going on, never in the middle of something.
+#[test]
+fn a_changed_list_is_read_again_when_nothing_goes_on() {
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Programs;
+    tell.send(News::Changed).unwrap();
+    a.news();
+    assert!(asked.try_iter().any(|x| matches!(x, Ask::List)));
+    a.stage = Some(live::Stage::Looking("Lantern".into()));
+    tell.send(News::Changed).unwrap();
+    a.news();
+    assert!(!asked.try_iter().any(|x| matches!(x, Ask::List)));
+    a.stage = None;
+    a.page = Page::History;
+    tell.send(News::Changed).unwrap();
+    a.news();
+    assert!(!asked.try_iter().any(|x| matches!(x, Ask::List)));
+}

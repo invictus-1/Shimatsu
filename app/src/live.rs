@@ -42,6 +42,8 @@ pub enum Ask {
     WatchCancel,
     /// Reads the kept lists again: the tray part may have written one.
     Records,
+    /// Windows' list of programs changed: the worker tells the window, which reads it again when nothing is going on.
+    Changed,
     /// Show a list kept from earlier again.
     ShowWatched(std::path::PathBuf),
     /// Everything a watched setup brought, when it made no entry to remove it by: into the box.
@@ -183,6 +185,12 @@ fn one_line_each(mut v: Vec<Past>) -> Vec<Past> {
 
 pub enum News {
     Listed(Vec<Program>),
+    /// The list as it was the last time, only to show until the fresh one comes. Nothing is removed by it.
+    Kept(Vec<Program>),
+    /// Which programs of the last list protect this PC: known only once the whole PC was looked at.
+    Guarded(Vec<bool>),
+    /// Windows' list of programs changed while the window is open.
+    Changed,
     Sized(usize, u64),
     Stage(Stage),
     /// A round of removing is over; what stayed, for each.
@@ -395,6 +403,54 @@ fn read_list(file: std::path::PathBuf, send: &dyn Fn(News)) -> Option<watch::Rec
     }
     rec
 }
+/// The whole look at this PC, which takes seconds on a full one: who lives where and who protects it. The list is read
+/// without it; removing and finding leftovers wait for it.
+enum Later { Waiting(mpsc::Receiver<shimatsu_core::Res<World>>), Ready(World), Failed(String) }
+impl Later {
+    fn start() -> Later {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || { let _ = tx.send(World::here()); });
+        Later::Waiting(rx)
+    }
+    /// Takes it in if it came meanwhile. True once, when it came.
+    fn arrived(&mut self) -> bool {
+        let Later::Waiting(rx) = self else { return false };
+        match rx.try_recv() {
+            Ok(Ok(t)) => { *self = Later::Ready(t); true }
+            Ok(Err(e)) => { *self = Later::Failed(e.to_string()); false }
+            Err(mpsc::TryRecvError::Empty) => false,
+            Err(mpsc::TryRecvError::Disconnected) => { *self = Later::Failed("it stopped halfway".into()); false }
+        }
+    }
+    fn ready(&self) -> Option<&World> { if let Later::Ready(t) = self { Some(t) } else { None } }
+    /// Waits for it.
+    fn get(&mut self) -> Result<&World, String> {
+        if let Later::Waiting(rx) = self { *self = match rx.recv() { Ok(Ok(t)) => Later::Ready(t), Ok(Err(e)) => Later::Failed(e.to_string()), Err(_) => Later::Failed("it stopped halfway".into()) }; }
+        match self { Later::Ready(t) => Ok(t), Later::Failed(e) => Err(e.clone()), Later::Waiting(_) => unreachable!() }
+    }
+}
+/// The fresh program for one the window shows, which may be from the kept list: removing goes only by a fresh look.
+/// Whether it protects this PC is asked again, of the whole look.
+fn fresh(p: &Program, all: &[Program], t: &World) -> Option<Program> {
+    let mut f = all.iter().find(|f| list::kept::same(f, p) && f.name == p.name)?.clone();
+    f.guarded = t.protects(&f.keys, f.home.as_deref().unwrap_or_default());
+    Some(f)
+}
+/// Sizes known from before, for the programs of a new list: only where the version is the same.
+fn sizes_from(known: &[(Program, u64)], all: &[Program]) -> Vec<u64> {
+    all.iter().map(|p| known.iter().find(|(k, _)| list::kept::same(k, p)).filter(|(k, _)| k.version == p.version).map_or(0, |k| k.1)).collect()
+}
+/// Rings when Windows' list of programs changes, while the window is open. Quiet for a moment first: a setup writes a lot.
+fn listen(ask: mpsc::Sender<Ask>, quit: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut bell = watch::always::Bell::new();
+        while !quit.load(Relaxed) {
+            if !bell.wait(2000) { continue; }
+            while bell.wait(1500) { if quit.load(Relaxed) { return; } }
+            if ask.send(Ask::Changed).is_err() { return; }
+        }
+    });
+}
 /// Starts the worker. `wake` is called after each piece of news.
 pub fn start(wake: impl Fn() + Send + 'static) -> Live {
     let (ask_tx, ask_rx) = mpsc::channel::<Ask>();
@@ -405,6 +461,7 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
     let st = stop.clone();
     let hurry = Arc::new(AtomicBool::new(false));
     let hu = hurry.clone();
+    listen(ask_tx.clone(), quit.clone());
     std::thread::spawn(move || {
         run::no_boxes();
         let send = |n: News| { let _ = news_tx.send(n); wake(); };
@@ -413,7 +470,16 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
         let mut last: (usize, u64, Vec<(String, String)>) = (0, 0, vec![]);
         // The person said no when Windows asked: not asked again for the rest of this round.
         let mut declined: Option<String>;
-        let world = match World::here() { Ok(t) => t, Err(e) => { trouble(Problem::LookAtPc); send(News::Failed(format!("Shimatsu couldn't look at this PC: {e}"))); return; } };
+        // The list as it was, at once. Only for showing: what goes is decided by a fresh look.
+        let mut known: Vec<(Program, u64)> = vec![];
+        if let Some((p, sizes)) = list::kept::load() {
+            send(News::Kept(p.clone()));
+            for (i, &b) in sizes.iter().enumerate() { if b > 0 { send(News::Sized(i, b)); } }
+            known = p.into_iter().zip(sizes).collect();
+        }
+        let folders = match World::folders() { Ok(t) => t, Err(e) => { trouble(Problem::LookAtPc); send(News::Failed(format!("Shimatsu couldn't look at this PC: {e}"))); return; } };
+        let mut later = Later::start();
+        macro_rules! whole { () => { match later.get() { Ok(t) => t, Err(e) => { trouble(Problem::LookAtPc); send(News::Failed(format!("Shimatsu couldn't look at this PC: {e}"))); break; } } } }
         // Why the box is shut, if it is. Another window may have it, or Shimatsu was started as administrator.
         let mut shut = String::new();
         let mut vault = match Vault::open(&box_home(), false, Box::new(World::here)) { Ok(v) => Some(v), Err(e) => { shut = e.to_string(); blame(&shut, Problem::BoxShut); send(News::Failed(format!("The box couldn't be opened: {e}"))); None } };
@@ -439,9 +505,18 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
         send(News::Records(watch::all()));
         // Whose size isn't counted yet. That can take minutes on a full PC, so it's only done while nobody wants anything.
         let mut sizes = std::collections::VecDeque::<usize>::new();
+        // The sizes of `all`, as far as counted.
+        let mut counted: Vec<u64> = vec![];
         loop {
             hu.store(false, Relaxed);
-            let a = if sizes.is_empty() { ask_rx.recv().map_err(|_| mpsc::TryRecvError::Disconnected) } else { ask_rx.try_recv() };
+            if later.arrived() && !all.is_empty() {
+                let t = later.ready().unwrap();
+                let g: Vec<bool> = all.iter().map(|p| t.protects(&p.keys, p.home.as_deref().unwrap_or_default())).collect();
+                if g.iter().zip(&all).any(|(g, p)| *g != p.guarded) { for (p, g) in all.iter_mut().zip(&g) { p.guarded = *g; } send(News::Guarded(g)); }
+            }
+            let a = if sizes.is_empty() && later.ready().is_some() { ask_rx.recv().map_err(|_| mpsc::TryRecvError::Disconnected) }
+                else if sizes.is_empty() { ask_rx.recv_timeout(Duration::from_millis(300)).map_err(|e| if e == mpsc::RecvTimeoutError::Timeout { mpsc::TryRecvError::Empty } else { mpsc::TryRecvError::Disconnected }) }
+                else { ask_rx.try_recv() };
             if q.load(Relaxed) { break; }
             let a = match a {
                 Ok(a) => a,
@@ -452,7 +527,9 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     // Broken off halfway: that's no number yet.
                     if hu.load(Relaxed) { continue; }
                     sizes.pop_front();
-                    if b > 0 { send(News::Sized(i, b)); }
+                    if b > 0 { send(News::Sized(i, b)); if let Some(c) = counted.get_mut(i) { *c = b; } }
+                    // All counted: kept for the next time the window opens.
+                    if sizes.is_empty() { let _ = list::kept::save(&all, &counted); }
                     continue;
                 }
             };
@@ -460,10 +537,18 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
             if vault.is_none() && !matches!(a, Ask::Hang(_)) { match Vault::open(&box_home(), false, Box::new(World::here)) { Ok(v) => { vault = Some(v); send(News::History(history(&vault, &mut helper))); } Err(e) => shut = e.to_string() } }
             match a {
                 Ask::List => {
-                    all = list::all(&world).into_iter().filter(|p| p.hidden.is_none()).collect();
+                    later.arrived();
+                    if !counted.is_empty() { known = std::mem::take(&mut all).into_iter().zip(counted.iter().copied()).collect(); }
+                    all = list::all(later.ready().unwrap_or(&folders)).into_iter().filter(|p| p.hidden.is_none()).collect();
                     send(News::Listed(all.clone()));
-                    sizes = (0..all.len()).collect();
+                    // What it knew stays until it's counted again; what's new or has another version is counted first.
+                    counted = sizes_from(&known, &all);
+                    for (i, &b) in counted.iter().enumerate() { if b > 0 { send(News::Sized(i, b)); } }
+                    let (old, new): (Vec<usize>, Vec<usize>) = (0..all.len()).partition(|&i| counted[i] > 0);
+                    sizes = new.into_iter().chain(old).collect();
+                    let _ = list::kept::save(&all, &counted);
                 }
+                Ask::Changed => send(News::Changed),
                 Ask::Tidy => {
                     // Asked now, not when the window opened: the person may have chosen longer meanwhile.
                     let days = KEEP.load(Relaxed);
@@ -471,6 +556,7 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     if n > 0 { send(News::History(history(&vault, &mut helper))); }
                 }
                 Ask::Remove(progs, quiet) => {
+                    let world = whole!();
                     let several = match quiet { 0 => false, 1 => progs.len() > 1, _ => true };
                     let mut done = vec![];
                     rounds.clear();
@@ -479,6 +565,10 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     let mut without = false;
                     for p in progs {
                         if q.load(Relaxed) || (!done.is_empty() && st.load(Relaxed)) { break; }
+                        let Some(p) = fresh(&p, &all, world) else {
+                            done.push(Done { program: p, outcome: Outcome::Not("It isn't in Windows' list any more, or it changed. Shimatsu reads the list again.".into()), found: vec![] });
+                            continue;
+                        };
                         let name = p.name.clone();
                         send(News::Stage(Stage::Looking(name.clone())));
                         let b = remove::before(&p, &world);
@@ -684,7 +774,8 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     send(News::Startup(startup::list()));
                 }
                 Ask::Old => {
-                    let all = list::all(&world);
+                    let world = whole!();
+                    let all = list::all(world);
                     let old = find::old::find(&all, &Scan::new(&world), &world, &watch::all(), find::old::QUIET, &st);
                     rounds.clear();
                     let mut done = vec![];
@@ -709,7 +800,7 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     }
                     let traced = !plain && helper.as_mut().is_some_and(|h| h.alive() && h.watch().is_ok());
                     send(News::Watching(Watching::Photo(true)));
-                    let w = watch::Watching::begin(&world.sid, &setup);
+                    let w = watch::Watching::begin(&folders.sid, &setup);
                     // Started as the person, the way a double-click would. Windows asks if the setup wants administrator rights.
                     let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
                     let (file, rest) = if setup.to_lowercase().ends_with(".msi") { (format!(r"{sys}\System32\msiexec.exe"), format!("/i \"{setup}\" {args}")) } else { (setup.clone(), args.clone()) };
@@ -743,16 +834,16 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     let seen = if traced { helper.as_mut().and_then(|h| h.seen(&watch::wanted(&fresh)).ok()) } else { None };
                     let mut rec = w.record(&fresh, seen.as_ref());
                     if let Err(e) = rec.save() { trouble(Problem::WatchSave); send(News::Failed(format!("The list couldn't be kept: {e}"))); }
-                    send(News::Watched(show_watched(rec, &world)));
+                    send(News::Watched(show_watched(rec, whole!())));
                     send(News::Records(watch::all()));
                 }
                 Ask::Records => send(News::Records(watch::all())),
                 Ask::ShowWatched(file) => {
-                    if let Some(rec) = read_list(file, &send) { send(News::Watched(show_watched(rec, &world))); }
+                    if let Some(rec) = read_list(file, &send) { send(News::Watched(show_watched(rec, whole!()))); }
                 }
                 Ask::TakeBack(file) => {
                     let Some(rec) = read_list(file, &send) else { continue };
-                    let w = show_watched(rec, &world);
+                    let w = show_watched(rec, whole!());
                     let p = nameless(&w.rec.setup_name());
                     // It has no entry to go by, so its list stands for it. Then both boxes' parts are one line in History.
                     let id = shimatsu_core::names::w(&format!("watched {}", w.rec.file.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned())));
@@ -771,6 +862,26 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn made_up(name: &str, version: &str) -> Program { Program { version: version.into(), keys: vec![w(&format!(r"\REGISTRY\MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{name}"))], ..nameless(name) } }
+    /// Removing goes by the fresh list only: a row from the kept list that no longer matches is nothing to remove.
+    #[test]
+    fn only_a_fresh_program_is_removed() {
+        let fresh_list = [made_up("Lantern", "2"), made_up("Maple", "1")];
+        let t = World::default();
+        assert_eq!(fresh(&made_up("Lantern", "1"), &fresh_list, &t).unwrap().version, "2");
+        // Damaged or made by someone else: a known entry under another name.
+        assert!(fresh(&Program { name: "Notepad".into(), ..made_up("Lantern", "2") }, &fresh_list, &t).is_none());
+        assert!(fresh(&made_up("Birch", "1"), &fresh_list, &t).is_none());
+        // Whether it protects this PC is never taken from the list.
+        let mut g = made_up("Maple", "1");
+        g.guarded = true;
+        assert!(!fresh(&g, &fresh_list, &t).unwrap().guarded);
+    }
+    #[test]
+    fn sizes_known_from_before_only_for_the_same_version() {
+        let known = vec![(made_up("Lantern", "1"), 500), (made_up("Maple", "1"), 700)];
+        assert_eq!(sizes_from(&known, &[made_up("Maple", "1"), made_up("Lantern", "2"), made_up("Birch", "1")]), [700, 0, 0]);
+    }
     /// What the person decided, or what a rule keeps, is never noted: it would tell what they have.
     #[test]
     fn only_real_problems_are_noted() {

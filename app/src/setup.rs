@@ -434,7 +434,9 @@ fn take_out_as(dir: &Path, what: &[&str], admin: bool) -> bool {
     !what.iter().any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
 }
 /// It goes with Shimatsu, whatever else is kept. Another program may be reading it, so it's tried for a moment.
+/// The list of programs kept only for showing goes too.
 fn forget_problems() -> bool {
+    take_out(&shimatsu_list::kept::folder(), &shimatsu_list::kept::FILES);
     let Some(d) = problems_folder() else { return true };
     (0..8).any(|i| { if i > 0 { std::thread::sleep(Duration::from_millis(250)); } take_out(&d, &["problems.txt", "problems.tmp", "open.txt"]) })
 }

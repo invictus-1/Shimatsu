@@ -128,7 +128,7 @@ An uninstaller does things that malware does too: it deletes files, and changes 
 
 Shimatsu never goes online by itself, also when it watches. It has no account, no ads and no statistics. The only link is the button to this page.
 
-The lists of what programs brought stay in Shimatsu's folder on this PC. Remove Shimatsu with **Also empty the box** and they go, too.
+The lists of what programs brought stay in Shimatsu's folder on this PC. Remove Shimatsu with **Also empty the box** and they go, too. The last list of your programs is kept there as well, only so the window can show it at once the next time. What gets removed is always decided by a fresh look, and that list goes whenever Shimatsu is removed.
 
 Settings, Problems lists what went wrong in Shimatsu. It never contains the names of programs, files or folders, and it's only sent if you copy it yourself.
 
