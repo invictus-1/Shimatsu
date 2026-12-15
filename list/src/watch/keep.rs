@@ -339,7 +339,8 @@ pub fn run(h: &Hands) {
                     let now = windows_now();
                     save(&w, &log, awake, floor);
                     // Something was written to Windows' list, but no program came, went or has another version: nothing to look for.
-                    let same = w.again.is_empty() && was.as_ref() == Some(&marks(&programs(&world)));
+                    // Unless a setup ran: it may have installed the same version over itself.
+                    let same = w.again.is_empty() && w.runs.is_empty() && was.as_ref() == Some(&marks(&programs(&world)));
                     let said = if same { Some(format!("nothing new\n{DONE}")) } else { (h.help)("look", &known(&w, &log, awake, floor).text()) };
                     // Stopped meanwhile: no failure, and what it waited for is on disk.
                     if said.is_none() && STOP.load(Relaxed) { return; }

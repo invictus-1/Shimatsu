@@ -183,3 +183,31 @@ fn each_list_begins_with_its_own_setup() {
     std::fs::remove_dir_all(&d).unwrap();
     assert_eq!(got, [Some(seconds(start)), Some(seconds(start))]);
 }
+/// The same version installed over itself: its own setup ran and wrote its entry again, so it's noted. Without its
+/// own setup, or with the entry written before that began, nothing happened to it.
+#[test]
+fn the_same_version_installed_over_itself_is_noted() {
+    let d = room("over");
+    let home = d.join(r"Program Files\Lantern");
+    std::fs::create_dir_all(&home).unwrap();
+    let start = windows_now();
+    let mut log = Log::begin(start);
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(home.join("lantern.exe"), "x").unwrap();
+    std::fs::write(home.join("lantern.dll"), "x").unwrap();
+    log.read(windows_now());
+    let own = Process { id: 9, parent: 1, name: "lantern-setup.exe".into(), since: start, file: r"C:\x\lantern-setup.exe".into(), wrote: 0 };
+    let other = Process { id: 8, parent: 1, name: "kite-setup.exe".into(), since: start, file: r"C:\x\kite-setup.exe".into(), wrote: 0 };
+    let mut got = vec![];
+    for (setup, written) in [(own.clone(), windows_now()), (other, windows_now()), (own, start - 10 * SECOND)] {
+        crate::watch::stage::set(Some(crate::watch::stage::Stage { room: d.to_string_lossy().into_owned(), now: seconds(windows_now()), tasks: vec![], entries: [(KEY.to_lowercase(), written)].into() }));
+        let before = books(start, vec![(KEY.into(), "2".into())]);
+        // Its list from when it was first installed, a week ago.
+        let first = Record { keys: vec![KEY.into()], name: "Lantern".into(), start: seconds(start) - 7 * DAY, end: seconds(start) - 7 * DAY, auto: Auto::Seen, file: "1-0.txt".into(), entries: vec![Entry { what: What::Dir, path: home.to_string_lossy().into_owned(), new: true, sure: Sure::Certain, why: "its home".into(), mark: 0 }], ..Record::default() };
+        let (r, _) = records(&before, &[], &log, &[lantern(&home)], &Told { setups: vec![setup], awake: start, ..Told::default() }, &[first]);
+        crate::watch::stage::set(None);
+        got.push(certain(&r, "lantern.exe"));
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!(got, [true, false, false]);
+}

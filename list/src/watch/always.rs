@@ -185,7 +185,9 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
     let last = if before.time == 0 { windows_now() } else { before.time };
     let old: HashMap<&str, &str> = before.programs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let again = |p: &Program| p.keys.iter().any(|k| told.again.iter().any(|a| a.eq_ignore_ascii_case(&show(k))));
-    let came: Vec<&Program> = list.iter().filter(|p| !ours(p) && (again(p) || p.keys.iter().any(|k| old.get(show(k).as_str()) != Some(&p.version.as_str())))).collect();
+    // The same version installed over itself: Windows' list looks the same, but its own setup ran and wrote its entry again.
+    let over = |p: &Program| its_setups(p, setups).iter().map(|s| s.since).min().is_some_and(|b| entry_time(p).is_some_and(|e| e >= b));
+    let came: Vec<&Program> = list.iter().filter(|p| !ours(p) && (again(p) || over(p) || p.keys.iter().any(|k| old.get(show(k).as_str()) != Some(&p.version.as_str())))).collect();
     if came.is_empty() { return (vec![], 0); }
     // A setup around a package makes two entries for one program, and the package hides its own. The one that is shown gets all.
     let inside = |p: &Program, q: &Program| p.hidden == Some(crate::Hidden::Asked) && q.hidden.is_none() && who::product(&p.name) == who::product(&q.name) && p.maker == q.maker && (p.home.is_none() || q.home.is_none() || p.home == q.home);
