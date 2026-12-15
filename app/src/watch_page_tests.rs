@@ -373,3 +373,26 @@ fn two_messages_quickly_mark_both_lists() {
     assert_eq!(opened(&asked), ["7-0.txt"]);
     assert!(a.fresh.is_empty());
 }
+/// A list can go on its own, from its row or from its page, and only into the box.
+#[test]
+fn one_list_can_be_deleted_into_the_box() {
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.page = Page::Watch;
+    a.records = vec![list("Kite", 6), list("Lantern", 5)];
+    a.right_click(0, 0);
+    a.menu = None;
+    a.act(Act::DropRecord(1));
+    assert!(asked.try_iter().any(|x| matches!(x, Ask::DropList(f) if f == a.records[1].file)));
+    tell.send(News::Dropped("The list is in Shimatsu's box. History can bring it back.".into())).unwrap();
+    a.news();
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("box")));
+    // From the list's own page: back to the lists.
+    a.show_noted("5-0.txt");
+    tell.send(News::Watched(shown("Lantern", None))).unwrap();
+    a.news();
+    a.render();
+    assert!(a.hits.iter().any(|h| h.1 == Act::DropList));
+    a.act(Act::DropList);
+    assert!(a.watched.is_none());
+    assert!(asked.try_iter().any(|x| matches!(x, Ask::DropList(f) if f.ends_with("5-0.txt"))));
+}

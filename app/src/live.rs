@@ -42,6 +42,8 @@ pub enum Ask {
     WatchCancel,
     /// Reads the kept lists again: the tray part may have written one.
     Records,
+    /// Puts this list into the box, with the lists of its updates. Never deleted outright: History can bring it back.
+    DropList(std::path::PathBuf),
     /// Windows' list of programs changed: the worker tells the window, which reads it again when nothing is going on.
     Changed,
     /// Asks GitHub for the newest Shimatsu. `true`: the daily look, which says nothing if nothing's new or it failed.
@@ -188,6 +190,8 @@ fn one_line_each(mut v: Vec<Past>) -> Vec<Past> {
 }
 
 pub enum News {
+    /// A list went into the box, or why it didn't: in words.
+    Dropped(String),
     Listed(Vec<Program>),
     /// The list as it was the last time, only to show until the fresh one comes. Nothing is removed by it.
     Kept(Vec<Program>),
@@ -867,6 +871,20 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                     send(News::Records(watch::all()));
                 }
                 Ask::Records => send(News::Records(watch::all())),
+                Ask::DropList(file) => {
+                    let Some(v) = vault.as_mut() else { send(News::Dropped(format!("The list stays. {shut}"))); continue };
+                    let Some(rec) = watch::all().into_iter().find(|r| r.file == file) else { send(News::Records(watch::all())); send(News::Dropped("That list isn't there any more.".into())); continue };
+                    let items: Vec<shimatsu_core::Item> = rec.parts.iter().map(|p| shimatsu_core::Item::new(shimatsu_core::What::File(w(&p.to_string_lossy())), true, "Shimatsu's list of what came with it")).collect();
+                    let said = match v.remove(&format!("{}, Shimatsu's list", rec.setup_name()), None, items, now()) {
+                        Ok(j) if v.jobs[j].boxed().count() == rec.parts.len() => "The list is in Shimatsu's box. History can bring it back.".to_string(),
+                        Ok(j) if v.jobs[j].boxed().count() > 0 => "Part of the list is in Shimatsu's box; the rest is in use. History can bring it back.".into(),
+                        Ok(_) => "The list stays: another program is using it. Try again in a moment.".into(),
+                        Err(e) => format!("The list stays: {e}"),
+                    };
+                    send(News::Records(watch::all()));
+                    send(News::History(history(&vault, &mut helper)));
+                    send(News::Dropped(said));
+                }
                 Ask::ShowWatched(file) => {
                     if let Some(rec) = read_list(file, &send) { send(News::Watched(show_watched(rec, whole!()))); }
                 }

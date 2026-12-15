@@ -29,7 +29,7 @@ fn any_record(d: &mut Dice) -> Record {
     let sure = [Sure::Certain, Sure::Probably, Sure::Changed, Sure::Other];
     let what = [What::Dir, What::File, What::Key, What::Value, What::Task];
     Record { setup: any_text(d), start: d.next() >> d.n(64), end: d.next() >> d.n(64), traced: d.yes(50), lost: d.next() as u32, keys: (0..d.n(3)).map(|_| any_text(d)).collect(), busy: (0..d.n(3)).map(|_| (any_text(d), d.n(9) as usize)).collect(), programs: (0..d.n(3)).map(|_| any_text(d)).collect(),
-        entries: (0..d.n(5)).map(|_| Entry { what: *d.pick(&what), path: any_text(d), new: d.yes(50), sure: *d.pick(&sure), why: any_text(d), mark: d.next() }).collect(), file: PathBuf::new(), name: any_text(d), auto: *d.pick(&[Auto::No, Auto::Seen, Auto::Later]), adds: any_text(d), joined: false }
+        entries: (0..d.n(5)).map(|_| Entry { what: *d.pick(&what), path: any_text(d), new: d.yes(50), sure: *d.pick(&sure), why: any_text(d), mark: d.next() }).collect(), file: PathBuf::new(), name: any_text(d), auto: *d.pick(&[Auto::No, Auto::Seen, Auto::Later]), adds: any_text(d), joined: false, parts: vec![] }
 }
 /// Whatever is in it, a list says the same after it was written and read.
 #[test]

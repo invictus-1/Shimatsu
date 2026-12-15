@@ -85,6 +85,8 @@ pub struct Record {
     pub adds: String,
     /// Such additions are in it.
     pub joined: bool,
+    /// The files it was put together from: its own, then its additions. Only for lists read with [`all`].
+    pub parts: Vec<PathBuf>,
 }
 /// Did automatic watching write it?
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -368,6 +370,7 @@ impl Record {
         }
         for k in more.keys { if !self.keys.iter().any(|o| o.eq_ignore_ascii_case(&k)) { self.keys.push(k); } }
         (self.end, self.lost, self.joined) = (self.end.max(more.end), self.lost.max(more.lost), true);
+        self.parts.push(more.file);
         if self.name.is_empty() { self.name = more.name; }
     }
     /// The program's name, or as its setup's file says it, for a setup that made no entry.
@@ -393,6 +396,7 @@ pub(crate) fn together(mut v: Vec<Record>) -> Vec<Record> {
     let name = |r: &Record| r.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_lowercase());
     v.sort_by(|a, b| a.end.cmp(&b.end).then_with(|| a.file.cmp(&b.file)));
     let written: HashMap<String, (u64, usize)> = v.iter().enumerate().map(|(i, r)| (name(r), (r.end, i))).collect();
+    for r in &mut v { r.parts = vec![r.file.clone()]; }
     let (more, mut out): (Vec<Record>, Vec<Record>) = v.into_iter().partition(|r| !r.adds.is_empty());
     let mut place: HashMap<String, usize> = out.iter().enumerate().map(|(i, r)| (name(r), i)).collect();
     let mut at: HashMap<usize, HashMap<(What, String), usize>> = HashMap::new();

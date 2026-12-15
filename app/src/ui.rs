@@ -50,6 +50,8 @@ pub enum Act {
     Set(u8, u8),
     /// Watching an installation: pick a setup, say it's finished, stop, show one watched before.
     PickSetup, WatchDone, WatchCancel, ShowRecord(usize),
+    /// Puts a list into the box: one of those watched before, or the one open.
+    DropRecord(usize), DropList,
     /// Look for what programs left behind that went long ago.
     FindOld,
     /// Turns off, or on again, what a watched setup made start by itself: which of its things.
@@ -464,6 +466,7 @@ impl App {
                     self.notice = Some(if wrong.is_empty() { format!("Deleted for good.{stay}") } else { format!("Not all of it could be deleted: {}{stay}", wrong.join("; ")) });
                 }
                 News::Failed(m) => { self.stage = None; self.loading = false; self.opening = None; self.notice = Some(m); }
+                News::Dropped(m) => { self.stage = None; self.notice = Some(m); }
                 News::Watching(w) => self.watching = Some(w),
                 // Asked for, but the person went on to something else meanwhile. While a program is being removed, its
                 // questions are on the other pages, and nobody could get back to them.
@@ -555,6 +558,15 @@ impl App {
             1 => self.open_list(v.remove(0)),
             n => { self.notice = Some(format!("Shimatsu noted {n} installations. Their lists are marked on the left.")); self.fresh = v; }
         }
+    }
+    /// Into the box, with the lists of its updates: History can bring it back. Back to the lists meanwhile.
+    fn drop_list(&mut self, file: std::path::PathBuf) {
+        if self.busy() || !self.is_live() { return; }
+        (self.watched, self.opening, self.wsel, self.notice) = (None, None, None, None);
+        self.witems.clear();
+        self.fresh.retain(|f| *f != file);
+        self.scroll = 0.0;
+        self.ask(Ask::DropList(file));
     }
     /// Looking at what of it is still there can take a few seconds. Pressed twice, it's asked for once.
     fn open_list(&mut self, file: std::path::PathBuf) {
@@ -762,6 +774,8 @@ impl App {
             Act::PickSetup => { if !self.busy() { self.after.push(After::PickSetup); } }
             Act::WatchDone => self.ask(Ask::WatchDone),
             Act::WatchCancel => self.ask(Ask::WatchCancel),
+            Act::DropRecord(i) => { if let Some(f) = self.records.get(i).map(|r| r.file.clone()) { self.drop_list(f); } }
+            Act::DropList => { if let Some(f) = self.watched.as_ref().map(|w| w.rec.file.clone()) { self.drop_list(f); } }
             Act::ShowRecord(i) => { if let Some(r) = self.records.get(i) { if !self.busy() { let f = r.file.clone(); self.notice = None; self.open_list(f); } } }
             Act::TakeBack if self.is_live() => {
                 let Some(w) = self.watched.clone() else { return };
@@ -941,7 +955,7 @@ impl App {
                 }
                 if items.is_empty() { return; }
             }
-            Act::ShowRecord(i) => { items.push(("Show what came with it".into(), Act::ShowRecord(i))); }
+            Act::ShowRecord(i) => { items.push(("Show what came with it".into(), Act::ShowRecord(i))); if self.is_live() { items.push(("Delete this list".into(), Act::DropRecord(i))); } }
             _ => return,
         }
         self.menu = Some(Menu { x, y, items, sel });
@@ -2069,6 +2083,12 @@ impl App {
         if changed > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("It also changed {changed} {} that were there before. Those are never counted as its own.", if changed == 1 { "thing" } else { "things" }), F::Body) + self.p(8.0); }
         if wd.rec.lost > 0 && auto { y += self.note(x0, y, w, ic::DASH, t.muted, "Windows had forgotten some changes already, so something may be missing.", F::Body); }
         else if wd.rec.lost > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("Windows lost {} of its reports, so something may be missing.", wd.rec.lost), F::Body); }
+        // Into the box, never outright: the list is what tells later what was the program's.
+        if self.is_live() {
+            y += self.p(10.0);
+            if y >= body.y && y + self.p(30.0) <= body.bottom() { self.button(x0, y, true, false, Some(ic::TRASH), "Delete this list", Act::DropList); }
+            y += self.p(30.0 + 12.0);
+        }
         self.ends(y, body.bottom());
         self.cv.unclip(old);
         let f = self.foot(list);

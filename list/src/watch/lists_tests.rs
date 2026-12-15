@@ -98,3 +98,12 @@ fn the_second_update_after_install_with_shimatsu_is_noted() {
     let _ = std::fs::remove_dir_all(home.parent().unwrap());
     assert_eq!(v.len(), 1, "update 3 was left out");
 }
+/// Deleting a list takes its updates' lists with it, and nothing of another program's.
+#[test]
+fn a_list_knows_the_files_it_came_from() {
+    let v = together(vec![list("a.txt", "", 10, vec![]), list("b.txt", "a.txt", 20, vec![]), list("c.txt", "b.txt", 30, vec![]), list("d.txt", "", 25, vec![]), list("e.txt", "gone.txt", 40, vec![]), list("f.txt", "e.txt", 50, vec![])]);
+    let parts = |f: &str| v.iter().find(|r| r.file == Path::new(f)).map(|r| r.parts.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>()).unwrap();
+    assert_eq!(parts("a.txt"), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(parts("d.txt"), ["d.txt"]);
+    assert_eq!(parts("e.txt"), ["e.txt", "f.txt"]);
+}
