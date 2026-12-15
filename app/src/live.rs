@@ -44,6 +44,10 @@ pub enum Ask {
     Records,
     /// Windows' list of programs changed: the worker tells the window, which reads it again when nothing is going on.
     Changed,
+    /// Asks GitHub for the newest Shimatsu. `true`: the daily look, which says nothing if nothing's new or it failed.
+    Check(bool),
+    /// Downloads this release's setup, checks its signature and says where it is.
+    Fetch(crate::update::Release),
     /// Show a list kept from earlier again.
     ShowWatched(std::path::PathBuf),
     /// Everything a watched setup brought, when it made no entry to remove it by: into the box.
@@ -191,6 +195,8 @@ pub enum News {
     Guarded(Vec<bool>),
     /// Windows' list of programs changed while the window is open.
     Changed,
+    /// About Shimatsu's own updates.
+    Update(Up),
     Sized(usize, u64),
     Stage(Stage),
     /// A round of removing is over; what stayed, for each.
@@ -403,6 +409,19 @@ fn read_list(file: std::path::PathBuf, send: &dyn Fn(News)) -> Option<watch::Rec
     }
     rec
 }
+/// What "Check for updates" came to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Up {
+    Checking,
+    /// Nothing newer. `true`: the daily look said so.
+    Fresh(bool),
+    Newer(crate::update::Release, bool),
+    Failed(String, bool),
+    Fetching,
+    /// Downloaded and signed by the suite's key: ready to open.
+    Ready(std::path::PathBuf),
+}
+
 /// The whole look at this PC, which takes seconds on a full one: who lives where and who protects it. The list is read
 /// without it; removing and finding leftovers wait for it.
 enum Later { Waiting(mpsc::Receiver<shimatsu_core::Res<World>>), Ready(World), Failed(String) }
@@ -452,7 +471,8 @@ fn listen(ask: mpsc::Sender<Ask>, quit: Arc<AtomicBool>) {
     });
 }
 /// Starts the worker. `wake` is called after each piece of news.
-pub fn start(wake: impl Fn() + Send + 'static) -> Live {
+pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
+    let wake = Arc::new(wake);
     let (ask_tx, ask_rx) = mpsc::channel::<Ask>();
     let (news_tx, news_rx) = mpsc::channel::<News>();
     let quit = Arc::new(AtomicBool::new(false));
@@ -462,6 +482,9 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
     let hurry = Arc::new(AtomicBool::new(false));
     let hu = hurry.clone();
     listen(ask_tx.clone(), quit.clone());
+    // Going online has a thread of its own, so a slow answer never holds anything else up.
+    let (up_tx, up_wake) = (news_tx.clone(), wake.clone());
+    let online = move |job: Box<dyn FnOnce() -> Up + Send>| { let (tx, w) = (up_tx.clone(), up_wake.clone()); std::thread::spawn(move || { let _ = tx.send(News::Update(job())); w(); }); };
     std::thread::spawn(move || {
         run::no_boxes();
         let send = |n: News| { let _ = news_tx.send(n); wake(); };
@@ -549,6 +572,12 @@ pub fn start(wake: impl Fn() + Send + 'static) -> Live {
                     let _ = list::kept::save(&all, &counted);
                 }
                 Ask::Changed => send(News::Changed),
+                Ask::Check(daily) => online(Box::new(move || match crate::update::latest() {
+                    Ok(Some(r)) if r.newer() => Up::Newer(r, daily),
+                    Ok(_) => Up::Fresh(daily),
+                    Err(e) => { if !daily { trouble(Problem::UpdateCheck); } Up::Failed(e.words(), daily) }
+                })),
+                Ask::Fetch(r) => { send(News::Update(Up::Fetching)); online(Box::new(move || match crate::update::fetch(&r) { Ok(f) => Up::Ready(f), Err(e) => { trouble(Problem::UpdateFetch); Up::Failed(e, false) } })); }
                 Ask::Tidy => {
                     // Asked now, not when the window opened: the person may have chosen longer meanwhile.
                     let days = KEEP.load(Relaxed);

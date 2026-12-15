@@ -58,6 +58,8 @@ pub enum Act {
     Problems(u8),
     /// The licences, shown or closed again. And Shimatsu's page on the web.
     Legal(bool), Web,
+    /// Asks GitHub for a newer Shimatsu now. Downloads it and opens its setup, or for the portable one its page.
+    Check, Install,
     /// Deletes a line of History from the box for good, or all of them: asks first. Then the answer.
     Erase(usize), EraseAll, EraseYes, EraseNo,
     /// Saves the list of programs as a file.
@@ -72,7 +74,9 @@ pub enum After { Command(u32), Title, Quit, /// Shows this in File Explorer: a f
     Copy(String), /// Windows' own box for where the list of programs goes.
     SaveList, /// Shimatsu's own page, in the browser.
     Web, /// The settings changed, so they're saved.
-    Save }
+    Save, /// A newer setup, downloaded and signed by the suite's key: opened, and this window closes for it.
+    RunSetup(std::path::PathBuf), /// A release's page on Shimatsu's own GitHub, in the browser.
+    Release(String) }
 
 /// The right-click menu: where it opens, its lines, and the line picked with the keyboard.
 #[derive(Clone, Debug)]
@@ -91,15 +95,19 @@ pub struct Prefs {
     pub quiet: u8,
     /// After an installation Shimatsu noticed by itself: says so (0), says nothing (1).
     pub tell: u8,
+    /// Asks GitHub for a newer Shimatsu once a day while the window is open (0), or only when asked (1).
+    pub updates: u8,
+    /// When it last asked by itself, in seconds since 1970.
+    pub checked: u64,
 }
 pub const KEEP: [u64; 3] = [7, 30, 90];
-impl Default for Prefs { fn default() -> Prefs { Prefs { motion: 0, keep: 1, tick: 0, quiet: 1, tell: 0 } } }
+impl Default for Prefs { fn default() -> Prefs { Prefs { motion: 0, keep: 1, tick: 0, quiet: 1, tell: 0, updates: 0, checked: 0 } } }
 impl Prefs {
     pub fn days(&self) -> u64 { KEEP[(self.keep as usize).min(KEEP.len() - 1)] }
-    pub fn text(&self) -> String { format!("motion={}\nkeep={}\ntick={}\nquiet={}\ntell={}\n", self.motion, self.days(), self.tick, self.quiet, self.tell) }
+    pub fn text(&self) -> String { format!("motion={}\nkeep={}\ntick={}\nquiet={}\ntell={}\nupdates={}\nchecked={}\n", self.motion, self.days(), self.tick, self.quiet, self.tell, self.updates, self.checked) }
     pub fn read(&mut self, k: &str, v: &str) {
         let Ok(n) = v.parse::<u64>() else { return };
-        match k { "motion" => self.motion = n.min(1) as u8, "keep" => self.keep = KEEP.iter().position(|&d| d == n).unwrap_or(1) as u8, "tick" => self.tick = n.min(1) as u8, "quiet" => self.quiet = n.min(2) as u8, "tell" => self.tell = n.min(1) as u8, _ => {} }
+        match k { "motion" => self.motion = n.min(1) as u8, "keep" => self.keep = KEEP.iter().position(|&d| d == n).unwrap_or(1) as u8, "tick" => self.tick = n.min(1) as u8, "quiet" => self.quiet = n.min(2) as u8, "tell" => self.tell = n.min(1) as u8, "updates" => self.updates = n.min(1) as u8, "checked" => self.checked = n, _ => {} }
     }
 }
 /// 1240 as "1,240".
@@ -176,6 +184,8 @@ pub struct App {
     pub loading: bool,
     /// The rows are the list kept from last time, shown until the fresh one comes. Nothing can be removed by them.
     pub kept: bool,
+    /// What "Check for updates" came to, while this window is open.
+    pub update: Option<live::Up>,
     /// What the worker is doing now, while removing or cleaning.
     pub stage: Option<Stage>,
     /// The last round of removing: each program, how it went, and what stayed.
@@ -330,7 +340,7 @@ impl App {
             turned_off: [false; 2], start: 0, room: 0.0, scroll: 0.0, queue: vec![], going: None, removed: 0, stopping: false,
             hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
-            live: None, real: vec![], loading: false, kept: false, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
+            live: None, real: vec![], loading: false, kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
             witems: vec![], wsel: None, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
         }
     }
@@ -369,6 +379,16 @@ impl App {
                 }
                 News::Guarded(g) => { for (p, g) in self.real.iter_mut().zip(g) { p.guarded = g; } }
                 // Read again only when nothing is going on here: otherwise it comes when the Programs page is opened again.
+                News::Update(u) => match u {
+                    // The daily look says nothing unless there's something new.
+                    live::Up::Fresh(true) | live::Up::Failed(_, true) => {}
+                    live::Up::Newer(r, true) => {
+                        if self.notice.is_none() { self.notice = Some(format!("Shimatsu {} is out. Settings has what's new.", r.version)); }
+                        self.update = Some(live::Up::Newer(r, true));
+                    }
+                    live::Up::Ready(f) => { self.update = Some(live::Up::Ready(f.clone())); self.after.push(After::RunSetup(f)); }
+                    u => self.update = Some(u),
+                },
                 News::Changed => { if self.page == Page::Programs && !self.busy() && !self.loading && self.menu.is_none() { self.ask(Ask::List); } }
                 News::Listed(all) => {
                     let keep = self.progs.get(self.sel).map(|p| p.name.clone());
@@ -692,6 +712,7 @@ impl App {
                     1 => { self.prefs.keep = k; if self.is_live() { live::KEEP.store(self.prefs.days(), std::sync::atomic::Ordering::Relaxed); self.history_again(); } }
                     2 => self.prefs.tick = k,
                     3 => self.prefs.quiet = k,
+                    9 => self.prefs.updates = k,
                     4 => {
                         if !self.is_live() { (self.always.on, self.always.runs, self.always.paused) = (k == 1, k == 1, false); return; }
                         let done = if k == 0 { crate::tray::turn_off() } else if self.always.runs && self.always.on { crate::tray::go_on() } else { crate::tray::turn_on() };
@@ -716,6 +737,16 @@ impl App {
             }
             Act::Legal(on) => { self.legal = on.then(|| (0, vec![])); self.scroll = 0.0; }
             Act::Web => self.after.push(After::Web),
+            Act::Check => {
+                if !self.is_live() { self.notice = Some("This is a demo: Shimatsu doesn't go online.".into()); return; }
+                if !matches!(self.update, Some(live::Up::Checking | live::Up::Fetching)) { self.update = Some(live::Up::Checking); self.ask(Ask::Check(false)); }
+            }
+            Act::Install => {
+                let Some(live::Up::Newer(r, _)) = self.update.clone() else { return };
+                if self.busy() { self.notice = Some("Shimatsu is busy. Install the update once it's done.".into()); return; }
+                // The portable one isn't installed: its page has the new file.
+                if crate::setup::portable().is_some() || r.setup.is_none() || r.sig.is_none() { self.after.push(After::Release(r.page)); } else { self.ask(Ask::Fetch(r)); }
+            }
             Act::PickSetup => { if !self.busy() { self.after.push(After::PickSetup); } }
             Act::WatchDone => self.ask(Ask::WatchDone),
             Act::WatchCancel => self.ask(Ask::WatchCancel),
@@ -918,6 +949,14 @@ impl App {
     pub fn not_copied(&mut self) { self.copied = None; self.notice = Some("It couldn't be copied: another program is using the clipboard. Try again.".into()); }
     fn notice_copied(&mut self, k: u8) { self.copied = Some((k, std::time::Instant::now())); }
     /// Empties the box of what has been there longer than the setting says.
+    /// The daily look for a newer Shimatsu, if Settings says so and it's been a day. It only tells.
+    pub fn daily(&mut self) {
+        let now = unix();
+        if !self.is_live() || !crate::update::due(self.prefs.updates == 0, self.prefs.checked, now) { return; }
+        self.prefs.checked = now;
+        self.ask(Ask::Check(true));
+        self.after.push(After::Save);
+    }
     pub fn tidy(&self) { live::KEEP.store(self.prefs.days(), std::sync::atomic::Ordering::Relaxed); self.ask(Ask::Tidy); }
     pub fn mouse_down(&mut self, x: i32, y: i32) { self.press = self.at(x, y); if self.press != Some(Act::Find) { self.finding = false; } if self.menu.is_some() && !matches!(self.press, Some(Act::Menu(_))) { self.menu = None; self.press = None; } }
     pub fn mouse_up(&mut self, x: i32, y: i32) {
@@ -2339,6 +2378,7 @@ impl App {
             y += self.p(30.0 + 6.0);
             y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), said, F::Body, t.muted, 1.45) + self.p(12.0);
         }
+        y = self.updates_row(main, x0, w, lw, y);
         self.sep(main.x, y, main.w);
         let rh = self.p(52.0);
         self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "Problems");
@@ -2359,6 +2399,40 @@ impl App {
         let said = self.cv.short(F::Body, "© 2026 invictus-1. Free software under the GPL 3, without any warranty.", w - lw - self.p(10.0) - b);
         self.cv.text(F::Body, R::new(bx + b, y, w - lw - self.p(10.0) - b, rh), t.muted, &said);
         self.ends(y + rh, main.bottom());
+    }
+    /// "Updates" in Settings: how often to ask, the button to ask now, and what came of it.
+    fn updates_row(&mut self, main: R, x0: i32, w: i32, lw: i32, mut y: i32) -> i32 {
+        use live::Up;
+        let t = self.t();
+        self.sep(main.x, y, main.w);
+        y += self.p(14.0);
+        self.cv.text(F::Semi, R::new(x0, y, lw, self.p(30.0)), t.ink, "Updates");
+        let mut bx = x0 + lw + self.p(10.0);
+        for (k, c) in ["Once a day", "Only when I ask"].iter().enumerate() { bx += self.button(bx, y, true, k as u8 == self.prefs.updates, None, c, Act::Set(9, k as u8)) + self.p(8.0); }
+        let asking = matches!(self.update, Some(Up::Checking | Up::Fetching));
+        if !asking { self.button(bx + self.p(8.0), y, true, false, None, "Check now", Act::Check); }
+        y += self.p(30.0 + 6.0);
+        let (x, pw) = (x0 + lw + self.p(10.0), w - lw - self.p(10.0));
+        let said = match &self.update {
+            None | Some(Up::Fresh(true) | Up::Failed(_, true)) => if self.prefs.updates == 0 { "Once a day, while this window is open, Shimatsu asks GitHub whether there's a newer version. It only tells you: nothing is downloaded or installed without your click.".to_string() } else { "Shimatsu asks GitHub only when you press Check now. Nothing is downloaded or installed without your click.".to_string() },
+            Some(Up::Checking) => "Asking GitHub…".into(),
+            Some(Up::Fresh(false)) => format!("Shimatsu {} is the newest version.", crate::setup::VERSION),
+            Some(Up::Failed(e, _)) => e.clone(),
+            Some(Up::Fetching) => "Downloading, and checking that it's signed as Shimatsu's…".into(),
+            Some(Up::Ready(_)) => "Opening the setup. Shimatsu closes so it can be updated.".into(),
+            Some(Up::Newer(r, _)) => format!("Shimatsu {} is out. You have {}.", r.version, crate::setup::VERSION),
+        };
+        y += self.para(x, y, pw, &said, F::Body, if matches!(self.update, Some(Up::Newer(..))) { t.ink } else { t.muted }, 1.45) + self.p(12.0);
+        if let Some(Up::Newer(r, _)) = self.update.clone() {
+            // What's new, as its page says it: a few plain lines.
+            let lines: Vec<String> = r.notes.lines().map(|l| shimatsu_list::clean(l.trim_start_matches(['#', '*', '-', ' ', '>']).replace("**", "").as_str())).filter(|l| !l.is_empty()).take(10).collect();
+            for l in &lines { y += self.para(x + self.p(12.0), y, pw - self.p(12.0), l, F::Body, t.muted, 1.45) + self.p(2.0); }
+            y += self.p(8.0);
+            let portable = crate::setup::portable().is_some() || r.setup.is_none() || r.sig.is_none();
+            self.button(x, y, true, true, None, if portable { "Open the download page" } else { "Download and install" }, Act::Install);
+            y += self.p(30.0 + 14.0);
+        }
+        y
     }
     /// Shimatsu's own licence, and those of the parts other people made.
     fn legal_page(&mut self, main: R) {

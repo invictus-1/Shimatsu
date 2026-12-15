@@ -36,7 +36,7 @@ Shimatsu does three things differently:
 
 Shimatsu isn't signed with a paid certificate, so Windows may warn you the first time. Choose **More info**, then **Run anyway**. [What an antivirus may say](#if-your-antivirus-says-something).
 
-To update, run a newer setup. To remove Shimatsu, use Windows' Installed apps. The box stays unless you tick **Also empty the box**.
+To update, press **Check now** under Updates in Settings, or run a newer setup. To remove Shimatsu, use Windows' Installed apps. The box stays unless you tick **Also empty the box**.
 
 **Without installing:** `Shimatsu-Portable-<version>.exe` is the same program. It keeps its settings beside itself when it can write there, otherwise in your usual settings folder. Automatic watching needs the installed version. The installed one is also safer: in Program Files no other program can swap it for a fake.
 
@@ -126,7 +126,7 @@ An uninstaller does things that malware does too: it deletes files, and changes 
 
 ## Your privacy
 
-Shimatsu never goes online by itself, also when it watches. It has no account, no ads and no statistics. The only link is the button to this page.
+Shimatsu goes online for one thing only: to ask GitHub whether there's a newer Shimatsu. It does that once a day while its window is open, and when you press **Check now** in Settings. In Settings you can make it **Only when I ask**. It only tells you: an update is downloaded only when you click, and opened only if it's signed with the suite's key. Watching never goes online. Shimatsu has no account, no ads and no statistics.
 
 The lists of what programs brought stay in Shimatsu's folder on this PC. Remove Shimatsu with **Also empty the box** and they go, too. The last list of your programs is kept there as well, only so the window can show it at once the next time. What gets removed is always decided by a fresh look, and that list goes whenever Shimatsu is removed.
 

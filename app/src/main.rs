@@ -17,6 +17,7 @@ mod setup;
 mod theme;
 mod tray;
 mod ui;
+mod update;
 
 use gfx::R;
 use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, time::Instant};
@@ -127,6 +128,17 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
                     windows_sys::Win32::UI::Shell::ShellExecuteW(h, open.as_ptr(), to.as_ptr(), null(), null(), SW_SHOWNORMAL);
                 }
                 After::Save => save(h),
+                After::RunSetup(f) => {
+                    let (open, file) = (wide("open"), wide(&f.to_string_lossy()));
+                    if windows_sys::Win32::UI::Shell::ShellExecuteW(h, open.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize > 32 { PostMessageW(h, WM_CLOSE, 0, 0); }
+                }
+                After::Release(page) => {
+                    // Only Shimatsu's own releases: what GitHub sent says where.
+                    if page.starts_with("https://github.com/invictus-1/Shimatsu/releases/") {
+                        let (open, to) = (wide("open"), wide(&page));
+                        windows_sys::Win32::UI::Shell::ShellExecuteW(h, open.as_ptr(), to.as_ptr(), null(), null(), SW_SHOWNORMAL);
+                    }
+                }
                 After::RemoveMe => { if let Some(e) = setup::installed() { let _ = std::process::Command::new(e).arg("--uninstall").spawn(); } }
             }
         }
@@ -409,6 +421,7 @@ fn main() {
             let mut real = App::with_live(app.cv.scale, live);
             (real.theme, real.smooth, real.sys_smooth, real.prefs) = (app.theme, app.smooth, app.sys_smooth, app.prefs);
             real.tidy();
+            real.daily();
             if ended { real.notice = Some("Last time, Shimatsu ended without closing. Settings has more, under Problems.".into()); }
             real.cv.resize(c.right, c.bottom);
             app = real;

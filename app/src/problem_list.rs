@@ -12,7 +12,7 @@ pub const APP: &str = "Shimatsu";
 pub const FILES: &[&str] = &[
     "always.rs", "always_tests.rs", "art.rs", "books.rs", "classic.rs", "command.rs", "cut.rs", "demo.rs", "disk.rs", "files.rs", "garbage_tests.rs", "gfx.rs", "guard.rs", "held.rs", "helper.rs", "here.rs", "homes_tests.rs", "icons.rs", "journal.rs", "keep.rs", "keep_tests.rs", "kept.rs", "kept_tests.rs", "last_tests.rs", "lib.rs", "lists_tests.rs", "live.rs", "look.rs", "main.rs", "merge_tests.rs", "minimal_tests.rs", "mod.rs",
     "names.rs", "old.rs", "photo.rs", "problem_list.rs", "problems.rs", "problems_test.rs", "reg.rs", "rules.rs", "rules_merge.rs", "rules_nasty.rs", "rules_tests.rs", "run.rs", "save.rs", "scan.rs", "scene.rs", "sched.rs", "setup.rs", "size.rs", "stage_tests.rs", "startup.rs", "store.rs", "theme.rs",
-    "trace.rs", "tray.rs", "ui.rs", "used.rs", "vault.rs", "watch_page_tests.rs", "weeks_tests.rs", "who.rs",
+    "trace.rs", "tray.rs", "ui.rs", "update.rs", "update_tests.rs", "used.rs", "vault.rs", "watch_page_tests.rs", "weeks_tests.rs", "who.rs",
 ];
 #[cfg(test)]
 pub const SOURCES: &[&str] = &["src", "../core/src", "../list/src", "../remove/src"];
@@ -48,4 +48,7 @@ crate::problems! {
 
     SettingsSave = 90, "Shimatsu's settings", "They couldn't be saved.", "Check that the disk isn't full.";
     ListSave = 91, "Saving the list of programs", "The file couldn't be written.", "Save it in another folder, or check that the disk isn't full and the file isn't open.";
+
+    UpdateCheck = 100, "Checking for updates", "GitHub couldn't be asked, or its answer couldn't be read.", "Check the internet connection, then try again later.";
+    UpdateFetch = 101, "Downloading an update", "It couldn't be downloaded, or it wasn't signed as Shimatsu's, so it wasn't opened.", "Try again later, or download it from Shimatsu's web page.";
 }

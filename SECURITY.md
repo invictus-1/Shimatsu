@@ -13,6 +13,8 @@ Please report vulnerabilities privately through the repository's **Security > Re
 - **The administrator's box is closed.** Normal accounts can neither read nor change it.
 - **The part that can stay only looks.** Watching by itself is off until somebody turns it on. That part never has administrator rights, refuses to run with them, and writes only its own lists. A list never decides alone what may go: `core` checks its rules all the same.
 - **DLLs come from Windows only,** never from the folder Shimatsu lies in.
+- **Online only for updates.** The window asks GitHub for Shimatsu's newest release once a day while it's open (or only when asked, as Settings says) and when you press Check now. A download comes only from Shimatsu's own GitHub releases, only after a click, and its setup is opened only if the suite's key signed it and it is a newer Shimatsu setup. The part that can stay never goes online.
+- **The list shown first is only shown.** The last list of programs is kept to show it at once. What is removed is always looked up again in a fresh list.
 
 ## Not covered
 

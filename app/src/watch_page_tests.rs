@@ -304,3 +304,41 @@ fn a_changed_list_is_read_again_when_nothing_goes_on() {
     a.news();
     assert!(!asked.try_iter().any(|x| matches!(x, Ask::List)));
 }
+
+/// The daily look asks once a day, and says something only if there's a newer Shimatsu. Nothing is downloaded by itself.
+#[test]
+fn updates_are_only_told() {
+    use crate::{live::Up, update::Release};
+    let (mut a, asked, tell) = window(1320, 812, 1.0);
+    a.prefs.checked = 0;
+    a.daily();
+    assert!(matches!(asked.try_iter().collect::<Vec<_>>()[..], [Ask::Check(true)]));
+    assert!(a.prefs.checked > 0 && a.after.iter().any(|x| matches!(x, After::Save)));
+    a.daily();
+    assert!(asked.try_recv().is_err(), "asked twice in a day");
+    a.prefs = Prefs { updates: 1, checked: 0, ..Prefs::default() };
+    a.daily();
+    assert!(asked.try_recv().is_err(), "asked though Settings says only when asked");
+    // Nothing new, or offline: the daily look says nothing.
+    for u in [Up::Fresh(true), Up::Failed("Couldn't reach GitHub.".into(), true)] { tell.send(News::Update(u)).unwrap(); a.news(); assert!(a.notice.is_none() && a.update.is_none()); }
+    let r = Release { version: "9.0.0".into(), notes: "## What's new\n- **Faster**".into(), page: "https://github.com/invictus-1/Shimatsu/releases/tag/v9.0.0".into(), setup: Some(("Shimatsu-Setup-9.0.0.exe".into(), "https://github.com/invictus-1/Shimatsu/releases/download/v9.0.0/Shimatsu-Setup-9.0.0.exe".into())), sig: Some("https://github.com/invictus-1/Shimatsu/releases/download/v9.0.0/Shimatsu-Setup-9.0.0.exe.sig".into()) };
+    tell.send(News::Update(Up::Newer(r.clone(), true))).unwrap();
+    a.news();
+    assert!(a.notice.as_deref().is_some_and(|n| n.contains("9.0.0 is out")));
+    assert!(!asked.try_iter().any(|x| matches!(x, Ask::Fetch(_))), "downloaded without a click");
+    a.page = Page::Settings;
+    a.render();
+    a.act(Act::Install);
+    let fetched = asked.try_iter().any(|x| matches!(x, Ask::Fetch(_)));
+    let page = a.after.iter().any(|x| matches!(x, After::Release(_)));
+    // Installed: downloaded and checked by the worker. Portable (as this test may run): its page opens instead.
+    assert!(fetched != page);
+    tell.send(News::Update(Up::Ready(std::env::temp_dir().join("Shimatsu-Setup-9.0.0.exe")))).unwrap();
+    a.news();
+    assert!(a.after.iter().any(|x| matches!(x, After::RunSetup(_))));
+    // Check now, once while it asks.
+    a.update = None;
+    a.act(Act::Check);
+    a.act(Act::Check);
+    assert_eq!(asked.try_iter().filter(|x| matches!(x, Ask::Check(false))).count(), 1);
+}
