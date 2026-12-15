@@ -2410,7 +2410,10 @@ impl App {
         let mut bx = x0 + lw + self.p(10.0);
         for (k, c) in ["Once a day", "Only when I ask"].iter().enumerate() { bx += self.button(bx, y, true, k as u8 == self.prefs.updates, None, c, Act::Set(9, k as u8)) + self.p(8.0); }
         let asking = matches!(self.update, Some(Up::Checking | Up::Fetching));
-        if !asking { self.button(bx + self.p(8.0), y, true, false, None, "Check now", Act::Check); }
+        // On a narrow or very large screen it goes on a line of its own.
+        let cw = self.p(24.0) + self.cv.width(F::Semi, "Check now");
+        let (cx, cy) = if bx + self.p(8.0) + cw <= x0 + w { (bx + self.p(8.0), y) } else { y += self.p(30.0 + 8.0); (x0 + lw + self.p(10.0), y) };
+        if !asking { self.button(cx, cy, true, false, None, "Check now", Act::Check); }
         y += self.p(30.0 + 6.0);
         let (x, pw) = (x0 + lw + self.p(10.0), w - lw - self.p(10.0));
         let said = match &self.update {
