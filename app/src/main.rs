@@ -169,13 +169,21 @@ const MIN: (f32, f32) = (1040.0, 600.0);
 const SIZE: (f32, f32) = (1320.0, 812.0);
 
 /// Beside a portable copy, otherwise where Windows keeps settings.
-fn settings_file() -> Option<PathBuf> { if let Some(f) = setup::portable() { return Some(f); } Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Shimatsu").join("settings.txt")) }
+fn settings_file(demo: bool) -> Option<PathBuf> {
+    if demo { return None; }
+    if let Some(f) = setup::portable() { return Some(f); }
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Shimatsu").join("settings.txt"))
+}
+#[test]
+fn demo_has_no_settings_file() {
+    assert!(settings_file(true).is_none());
+}
 /// Should the tray part say what it noted? The window writes that, and only the window.
-pub fn tells() -> bool { settings_file().and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|s| !s.lines().any(|l| l.trim() == "tell=1")) }
+pub fn tells() -> bool { settings_file(false).and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|s| !s.lines().any(|l| l.trim() == "tell=1")) }
 /// Returns the saved window rectangle and whether it was maximized.
-fn load(a: &mut App) -> (Option<R>, bool) {
+fn load(a: &mut App, demo: bool) -> (Option<R>, bool) {
     let (mut rect, mut max) = (None, false);
-    let text = settings_file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let text = settings_file(demo).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
@@ -197,8 +205,9 @@ unsafe fn save(h: HWND) {
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let theme = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| (THEMES[a.theme].id, a.prefs.text()))));
-    if let (Some(f), Some((theme, prefs))) = (settings_file(), theme) {
+    let theme = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| (!a.is_live(), THEMES[a.theme].id, a.prefs.text()))));
+    if let Some((demo, theme, prefs)) = theme {
+        let Some(f) = settings_file(demo) else { return };
         let _ = f.parent().map(std::fs::create_dir_all);
         if let Err(e) = std::fs::write(f, format!("theme={theme}\nmax={max}\nrect={},{},{},{}\n{prefs}", r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)) { problems::note(problem_list::Problem::SettingsSave, &e); }
     }
@@ -340,7 +349,7 @@ fn main() {
     let exe = std::env::current_exe().unwrap_or_default();
     if let Some(m) = setup::mode(&args, &exe) {
         let mut a = App::new(1.0);
-        load(&mut a);
+        load(&mut a, false);
         std::process::exit(setup::run(m, args.iter().any(|a| a == "--quiet"), a.theme, (a.prefs.motion != 0).then_some(())));
     }
     if let Some(i) = args.iter().position(|a| a == "--film") { let d = PathBuf::from(args.get(i + 1).map_or("film", |s| s)); let _ = std::fs::create_dir_all(&d); return setup::film(&d); }
@@ -362,7 +371,7 @@ fn main() {
     if !demo { tray::tell_trouble(); tray::revive(); }
     unsafe {
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
-        let (rect, max) = load(&mut app);
+        let (rect, max) = load(&mut app, demo);
         if let Some(t) = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)).and_then(|id| THEMES.iter().position(|t| t.id == id)) { app.theme = t; }
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
