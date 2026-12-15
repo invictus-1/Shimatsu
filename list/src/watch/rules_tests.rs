@@ -15,6 +15,59 @@ fn came(name: &str, maker: &str, key: &str, home: &str) -> Came {
 }
 fn lantern() -> Came { came("Lantern 2.1", "Akari Ltd.", "Lantern", r"C:\Program Files\Lantern") }
 
+#[test]
+fn a_shared_folder_stays_shared_even_when_its_name_matches() {
+    let other = came("Maple", "Paper", "Maple", r"C:\Program Files\Lantern");
+    let cases = [
+        c(Dir, r"C:\Program Files\Lantern", "", '?'),
+        c(File, r"C:\Program Files\Lantern\maple.ini", "", '?'),
+        c(Dir, r"C:\Program Files\Lantern\Maple", "", '?'),
+        c(File, r"C:\Program Files\Lantern\Maple\index.db", "", '?'),
+    ];
+    for pair in [[lantern(), other.clone()], [other, lantern()]] { try_it(&pair, &cases); }
+    try_it(&[lantern()], &[c(File, r"C:\Program Files\Lantern\lantern.ini", "", '0')]);
+}
+#[test]
+fn two_tools_share_a_folder_inside_the_suite() {
+    let dir = r"C:\Program Files\Lantern\Tools";
+    let maple = came("Maple", "Paper", "Maple", dir);
+    let birch = came("Birch", "Paper", "Birch", dir);
+    let things = [
+        Thing::new(Dir, r"C:\Program Files\Lantern", ""),
+        Thing::new(Dir, dir, ""),
+        Thing::new(File, &format!(r"{dir}\maple.ini"), ""),
+        Thing::new(File, r"C:\Program Files\Lantern\lantern.ini", ""),
+    ];
+    let says = share(&things, &[lantern(), maple, birch], &places());
+    assert!(says[..3].iter().all(|s| !matches!(s, Says::Certain(..))), "{says:?}");
+    assert!(matches!(says[3], Says::Certain(0, _)));
+}
+/// A shared folder inside another program's: what points into it is nobody's, the outer program keeps its own file.
+#[test]
+fn what_points_into_a_shared_folder_is_nobodys() {
+    let dir = r"C:\Program Files\Lantern\Tools";
+    let three = [lantern(), came("Maple", "Paper", "Maple", dir), came("Birch", "Paper", "Birch", dir)];
+    try_it(&three, &[
+        c(File, r"C:\Users\Mika\Desktop\Maple.lnk", r"C:\Program Files\Lantern\Tools\maple.exe", '?'),
+        c(Value, format!(r"{ME}\Microsoft\Windows\CurrentVersion\Run|Maple"), r#""C:\Program Files\Lantern\Tools\maple.exe" /tray"#, '?'),
+        c(File, r"C:\Program Files\Lantern\lantern.exe", "", '0'),
+    ]);
+}
+/// A third program's own folder inside a shared one stays its own; the shared folder around it is nobody's.
+#[test]
+fn a_program_inside_a_shared_folder_keeps_its_own() {
+    let three = [came("Akari Core", "Akari", "Core", r"C:\Program Files\Akari"), came("Akari Help", "Akari", "Help", r"C:\Program Files\Akari"), came("Lamp", "Akari", "Lamp", r"C:\Program Files\Akari\Lamp")];
+    let lamp = [
+        c(Dir, r"C:\Program Files\Akari\Lamp", "", '2'),
+        c(File, r"C:\Program Files\Akari\Lamp\lamp.exe", "", '2'),
+        c(File, r"C:\Users\Mika\Desktop\Lamp.lnk", r"C:\Program Files\Akari\Lamp\lamp.exe", '2'),
+    ];
+    try_it(&three, &lamp);
+    let mut more = vec![c(Dir, r"C:\Program Files\Akari", "", '?')];
+    more.extend(lamp);
+    try_it(&three, &more);
+}
+
 /// (kind, path, text, the number of the program it's certain for, or '?' not sure, '-' left out)
 type Case<'a> = (What, String, String, char);
 fn try_it(programs: &[Came], cases: &[Case]) {

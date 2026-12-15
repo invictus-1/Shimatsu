@@ -108,6 +108,9 @@ struct Mind<'a> {
     at: BTreeMap<(bool, &'a str), usize>,
     own: Vec<Option<(usize, String)>>,
     win: String,
+    /// Folders that more than one program calls home. They take part when the deepest home is sought, but belong to
+    /// nobody: a shared folder inside another program's folder mustn't make what's in it the outer program's.
+    shared: Vec<String>,
 }
 
 /// Sorts out what came. `places`: the folders programs go to, in small letters.
@@ -117,19 +120,31 @@ pub fn share(things: &[Thing], came: &[Came], places: &[String]) -> Vec<Says> {
     let mut homes: HashMap<&String, usize> = HashMap::new();
     for h in came.iter().flat_map(|c| &c.homes) { *homes.entry(h).or_default() += 1; }
     let alone: Vec<Came> = came.iter().map(|c| Came { homes: c.homes.iter().filter(|h| homes[h] == 1).cloned().collect(), ..c.clone() }).collect();
+    let shared: Vec<String> = homes.iter().filter(|(_, n)| **n > 1).map(|(h, _)| (*h).clone()).collect();
     let came = &alone[..];
     let low: Vec<String> = things.iter().map(|t| t.path.to_lowercase()).collect();
     let text = things.iter().map(|t| t.text.to_lowercase().replace('/', "\\").replace(r"\\", r"\")).collect();
     let at = low.iter().enumerate().map(|(i, p)| ((things[i].what == What::Task, p.as_str()), i)).collect();
     let win = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase() + "\\";
-    let mut m = Mind { things, came, low: &low, text, at, own: vec![None; things.len()], win };
+    let mut m = Mind { things, came, low: &low, text, at, own: vec![None; things.len()], win, shared };
     m.folders(places);
     m.installer();
     m.registry();
     m.shortcuts();
     m.loose();
     m.only_its_things();
-    (0..things.len()).map(|i| m.says(i, places)).collect()
+    // A folder that is shared, or holds a shared one, would take others' things with it.
+    (0..things.len()).map(|i| {
+        let answer = m.says(i, places);
+        let inside = |p: &str, h: &str| p == h || p.strip_prefix(h).is_some_and(|tail| tail.starts_with('\\'));
+        if matches!(answer, Says::Certain(..)) && things[i].what == What::Dir && m.shared.iter().any(|h| inside(h, &low[i])) {
+            Says::Unsure(if m.shared.contains(&low[i]) { "more than one program uses this folder" } else { "more than one program uses a folder in it" }.into())
+        } else { answer }
+    }).collect()
+}
+/// Does `t` name the folder `h` at `i` as a whole, not as part of a longer name?
+fn whole(t: &str, i: usize, h: &str) -> bool {
+    (!t[..i].ends_with(|c: char| c.is_alphanumeric() || c == '\\') || t[..i].ends_with(r"\??\") || t[..i].ends_with(r"\?\")) && t[i + h.len()..].chars().next().is_none_or(|c| "\\\"'|;,<>)]}\t".contains(c))
 }
 impl Mind<'_> {
     /// A new folder or key of this name.
@@ -150,13 +165,16 @@ impl Mind<'_> {
         let mut best: Option<(usize, usize)> = None;
         for (n, c) in self.came.iter().enumerate() {
             for h in &c.homes {
-                let whole = |i: usize| (!t[..i].ends_with(|c: char| c.is_alphanumeric() || c == '\\') || t[..i].ends_with(r"\??\") || t[..i].ends_with(r"\?\")) && t[i + h.len()..].chars().next().is_none_or(|c| "\\\"'|;,<>)]}\t".contains(c));
-                if best.is_none_or(|b| h.len() > b.0) && t.match_indices(h.as_str()).any(|(i, _)| whole(i)) { best = Some((h.len(), n)); }
+                if best.is_none_or(|b| h.len() > b.0) && t.match_indices(h.as_str()).any(|(i, _)| whole(t, i, h)) { best = Some((h.len(), n)); }
             }
             if let Some((code, _)) = &c.code { if best.is_none() && t.contains(code.as_str()) { best = Some((0, n)); } }
         }
+        // The deepest folder named is one that several programs share: nobody's.
+        if self.shared.iter().any(|h| best.is_none_or(|b| h.len() > b.0) && t.match_indices(h.as_str()).any(|(i, _)| whole(t, i, h))) { return None; }
         best.map(|b| b.1)
     }
+    /// Does this text name a folder that several programs share?
+    fn names_shared(&self, t: &str) -> bool { self.shared.iter().any(|h| t.match_indices(h.as_str()).any(|(i, _)| whole(t, i, h))) }
     /// Does this text start or load something that is neither these programs' nor Windows'?
     fn foreign(&self, t: &str) -> bool {
         t.match_indices(r":\").any(|(i, _)| i > 0 && t.is_char_boundary(i - 1) && {
@@ -201,8 +219,11 @@ impl Mind<'_> {
             if !matches!(self.things[i].what, What::Dir | What::File) { continue; }
             let p = &self.low[i];
             let mut best: Option<(usize, usize)> = None;
-            for (n, c) in self.came.iter().enumerate() { for h in &c.homes { if p.strip_prefix(h.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('\\')) && best.is_none_or(|b| h.len() > b.0) { best = Some((h.len(), n)); } } }
-            if let Some((_, n)) = best { self.give(i, n, HOME); }
+            let at = |h: &str| p.strip_prefix(h).is_some_and(|r| r.is_empty() || r.starts_with('\\'));
+            for (n, c) in self.came.iter().enumerate() { for h in &c.homes { if at(h) && best.is_none_or(|b| h.len() > b.0) { best = Some((h.len(), n)); } } }
+            // In a shared folder deeper than any one program's own, it's nobody's.
+            let nobody = self.shared.iter().any(|h| at(h) && best.is_none_or(|b| h.len() > b.0));
+            if let Some((_, n)) = best.filter(|_| !nobody) { self.give(i, n, HOME); }
         }
         for i in 0..self.things.len() {
             if self.things[i].what != What::Dir || self.own[i].is_some() { continue; }
@@ -369,6 +390,7 @@ impl Mind<'_> {
         match self.things[i].what {
             What::Task => Says::Out,
             What::Value if self.names(&self.text[i]).or_else(|| self.names(p)).is_some() => Says::Unsure("mentions it".into()),
+            What::Value if self.names_shared(&self.text[i]) => Says::Unsure("mentions a folder more than one program uses".into()),
             What::Value if self.dir(parent_key(p)).is_none() => Says::Out,
             What::Value => self.outer(parent_key(p), places),
             _ => self.outer(p, places),
