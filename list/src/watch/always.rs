@@ -356,7 +356,11 @@ pub fn records(before: &Books, new: &[New], log: &Log, list: &[Program], told: &
         if (base.is_some() || there(p)) && !entries.iter().any(|e| e.sure == Sure::Certain && !entry(e)) { return None; }
         let unseen = base.is_none() && !there(p) && setups.is_empty() && entry_time(p).is_some_and(|t| t < told.awake);
         let adds = base.and_then(|r| r.file.file_name()).map_or_else(String::new, |f| f.to_string_lossy().into_owned());
-        Some(Record { setup: setup_of(p, setups, came.len()), start: seconds(from), end: now(), lost: !whole as u32, keys, entries, name: p.name.clone(), auto: if unseen { Auto::Later } else { Auto::Seen }, adds, ..Record::default() })
+        // With two setups open at once, its own began when it did, not when the other one did: by the setup's name, or else
+        // the last that began before its entry was made.
+        let own = its_setups(p, setups).iter().map(|s| s.since).min().or_else(|| { let e = entered(p)?; setups.iter().map(|s| s.since).filter(|&t| t <= e).max() });
+        let start = own.filter(|&t| t >= from).unwrap_or(from);
+        Some(Record { setup: setup_of(p, setups, came.len()), start: seconds(start), end: now(), lost: !whole as u32, keys, entries, name: p.name.clone(), auto: if unseen { Auto::Later } else { Auto::Seen }, adds, ..Record::default() })
     }).collect();
     (out, lost)
 }

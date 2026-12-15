@@ -159,3 +159,27 @@ fn what_lies_where_setups_lie() {
     for (p, yes) in [(r"c:\users\me\downloads\lantern.exe", true), (r"d:\downloads\lantern 2\start.exe", true), (r"c:\users\me\downloads\my project\tools\bin\texconv.exe", false), (r"c:\users\me\appdata\local\temp\is-abc.tmp\lantern.tmp", true), (r"c:\program files\lantern\lantern.exe", false)] { assert_eq!(unpacked(p), yes, "{p}"); }
     for (p, yes) in [(r"c:\users\me\appdata\local\temp\a\debug\build\x\build-script-build.exe", true), (r"c:\me\target\release\my-setup.exe", true), (r"c:\users\me\downloads\lantern-setup.exe", false), (r"c:\users\me\downloads\release\setup.exe", false)] { assert_eq!(built(p), yes, "{p}"); }
 }
+/// Two setups open at once: the one begun two days ago doesn't give its day to the other's list.
+#[test]
+fn each_list_begins_with_its_own_setup() {
+    let d = room("two");
+    let start = windows_now();
+    let mut log = Log::begin(start);
+    std::thread::sleep(Duration::from_millis(1100));
+    let home = d.join("Lantern");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("lantern.exe"), "x").unwrap();
+    log.read(windows_now());
+    let two_days = 2 * DAY * 10_000_000;
+    let kite = Process { id: 8, parent: 1, name: "kite-setup.exe".into(), since: start - two_days, file: r"C:\x\kite-setup.exe".into(), wrote: 0 };
+    let lantern_setup = Process { id: 9, parent: 1, name: "lantern-setup.exe".into(), since: start, file: r"C:\x\lantern-setup.exe".into(), wrote: 0 };
+    let nameless = Process { id: 9, parent: 1, name: "setup.exe".into(), since: start, file: r"C:\x\setup.exe".into(), wrote: 0 };
+    let before = books(start, vec![]);
+    let mut got = vec![];
+    for second in [lantern_setup, nameless] {
+        let (r, _) = records(&before, &[entry(windows_now())], &log, &[lantern(&home)], &Told { setups: vec![kite.clone(), second], awake: start, ..Told::default() }, &[]);
+        got.push(r.iter().find(|r| r.name == "Lantern").map(|r| r.start));
+    }
+    std::fs::remove_dir_all(&d).unwrap();
+    assert_eq!(got, [Some(seconds(start)), Some(seconds(start))]);
+}
