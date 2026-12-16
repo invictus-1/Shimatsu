@@ -530,6 +530,7 @@ impl App {
                 else if j.saved && j.left > 0 { format!("Its settings, and {} it left behind", things(j.left)) }
                 else if j.saved { "Its settings, saved before its uninstaller ran".to_string() }
                 else { format!("Leftovers: {}", things(j.left)) };
+            let what = if j.id.split('|').any(|i| i.starts_with("A:")) { format!("Administrator box · {what}") } else { what };
             let left = if j.keep { "Kept for good".to_string() } else { let d = keep - ((now.saturating_sub(j.time)) / 86400) as i64; if d <= 0 { "Goes soon".into() } else if d == 1 { "Goes tomorrow".into() } else { format!("{d} days left") } };
             Past { color: color_of(&name), name, what, bytes: j.bytes, left, job: Some(j.id), things: j.what }
         }).collect();

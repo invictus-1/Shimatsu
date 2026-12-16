@@ -251,7 +251,12 @@ impl Helper {
     pub fn restore_point(&mut self) -> bool {
         self.ask("RESTOREPOINT").is_ok_and(|r| r == ["READY"])
     }
-    pub fn jobs(&mut self) -> Result<Vec<Job>, String> { Ok(self.ask("JOBS")?.iter().filter_map(|l| Job::read(l)).collect()) }
+    pub fn jobs(&mut self) -> Result<Vec<Job>, String> {
+        let lines = self.ask("JOBS")?;
+        let (last, jobs) = lines.split_last().ok_or("Missing history.")?;
+        if last != "COMPLETE" { return Err("Incomplete history.".into()); }
+        jobs.iter().map(|l| Job::read(l).ok_or_else(|| "Unreadable history.".into())).collect()
+    }
 }
 impl Job {
     /// As one line: how the helper says it, and how the window remembers it.
@@ -261,6 +266,7 @@ impl Job {
     }
     pub fn read(l: &str) -> Option<Job> {
         let f: Vec<&str> = l.split('\t').collect();
+        if !is_id(&uhs(f.get(1)?)?) { return None; }
         match f.as_slice() { ["JOB", id, t, time, b, n, k, p, what @ ..] => Some(Job { what: what.iter().filter_map(|w| { let (w, b) = w.split_once(',')?; Some((uhs(w)?, b.parse().ok()?)) }).collect(), id: uhs(id)?, title: uhs(t)?, time: time.parse().ok()?, bytes: b.parse().ok()?, things: n.parse().ok()?, keep: *k == "1", program: unhex(p)? }), _ => None }
     }
 }
@@ -546,6 +552,7 @@ pub fn serve_for(parent: u32, token: &str, erase: &str) -> i32 {
                 ["JOBS"] => {
                     if open(&mut vault).is_ok() {
                         for j in vault.as_ref().unwrap().jobs.iter().filter(|j| j.boxed().count() > 0) { pipe.send(&Job::of(j).line()); }
+                        pipe.send("COMPLETE");
                     }
                 }
                 _ => {}
@@ -566,6 +573,7 @@ mod tests {
         let j = Job { id: "000000000012".into(), title: "SAVED K\tite, \"2\"".into(), time: 5, bytes: 7, things: 2, keep: true, program: w("k"), what: vec![("C:\\a, b\t\n".into(), 7), (String::new(), 0)] };
         assert!(!j.line().contains('\n'));
         let r = Job::read(&j.line()).unwrap();
+        assert!(Job::read(&j.line().replacen(&hs(&j.id), &hs("1|A:2"), 1)).is_none());
         assert_eq!((r.id, r.title, r.time, r.bytes, r.things, r.keep, r.program, r.what), (j.id.clone(), j.title.clone(), 5, 7, 2, true, j.program.clone(), j.what.clone()));
     }
     #[test]

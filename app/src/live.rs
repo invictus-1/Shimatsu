@@ -438,14 +438,23 @@ fn noted_file() -> std::path::PathBuf { std::path::PathBuf::from(show(&box_home(
 fn noted() -> Vec<shimatsu_remove::helper::Job> {
     // The whole box may be gone meanwhile. "Not allowed to look" means it's there.
     if matches!(std::fs::symlink_metadata(show(&remove::helper::admin_box())), Err(e) if e.kind() == std::io::ErrorKind::NotFound) { return vec![]; }
-    std::fs::read_to_string(noted_file()).unwrap_or_default().lines().filter_map(remove::helper::Job::read).collect()
+    let path = noted_file();
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= 32 << 20) { return vec![]; }
+    std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(remove::helper::Job::read).collect()
 }
 fn note(jobs: &[shimatsu_remove::helper::Job]) {
     let text: String = jobs.iter().map(|j| j.line() + "\n").collect();
     let f = noted_file();
     if std::fs::read_to_string(&f).unwrap_or_default() == text { return; }
     if let Some(d) = f.parent() { let _ = std::fs::create_dir_all(d); }
-    let _ = std::fs::write(f, text);
+    if f.parent().is_none_or(|d| shimatsu_core::files::walk(&w(&d.to_string_lossy()), false).is_err()) { return; }
+    // A failed refresh must not truncate the only previous snapshot.
+    let temp = f.with_extension(format!("{}.part", std::process::id()));
+    let Ok(mut out) = std::fs::File::create_new(&temp) else { return };
+    if std::io::Write::write_all(&mut out, text.as_bytes()).and_then(|_| out.sync_all()).is_ok() {
+        drop(out);
+        let _ = std::fs::rename(temp, f);
+    }
 }
 
 /// A list kept from earlier watching. One place for all who read one, so the line in the problem log doesn't tell which.
@@ -562,6 +571,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
         let mut rounds: Vec<(Program, Before, Vec<Found>)> = vec![];
         // Started the first time something needs administrator rights; until the window closes.
         let mut helper: Option<Helper> = None;
+        let confirmed = std::cell::Cell::new(false);
         let history = |v: &Option<Vault>, h: &mut Option<Helper>| {
             let past = |id: String, j: remove::helper::Job| {
                 let remove::helper::Job { title, time, bytes, things, keep, program, what, .. } = j;
@@ -571,7 +581,9 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                 Past { what, start: time, saved_in: if !saved { 0 } else if id.starts_with("A:") { 2 } else { 1 }, id, forced: title.contains("by force"), saved, left: if saved { 0 } else { things }, title, time, bytes, things, keep, program }
             };
             let mut out: Vec<Past> = v.as_ref().map(|v| v.jobs.iter().filter(|j| j.boxed().count() > 0).map(|j| past(j.id.clone(), remove::helper::Job::of(j))).collect()).unwrap_or_default();
-            let there = match h.as_mut().filter(|h| h.alive()).and_then(|h| h.jobs().ok()) { Some(j) => { note(&j); j } None => noted() };
+            let response = h.as_mut().filter(|h| h.alive()).and_then(|h| h.jobs().ok());
+            confirmed.set(response.is_some());
+            let there = match response { Some(j) => { note(&j); j } None => noted() };
             for j in there { out.push(past(format!("A:{}", j.id), j)); }
             one_line_each(out)
         };
@@ -609,6 +621,22 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
             };
             // The other window may have closed meanwhile.
             if vault.is_none() && !matches!(a, Ask::Hang(_)) { match Vault::open(&box_home(), false, Box::new(World::here)) { Ok(v) => { vault = Some(v); send(News::History(history(&vault, &mut helper))); } Err(e) => shut = e.to_string() } }
+            // A cached line is for display only. Show the current, authenticated list
+            // and let the person choose again before granting any authority over it.
+            let admin = |ids: &str| ids.split('|').any(|i| i.starts_with("A:"));
+            let uses_cache = match &a {
+                Ask::Undo(ids, _) => admin(ids),
+                Ask::Erase(lines) => lines.iter().any(|s| admin(s)),
+                _ => false,
+            };
+            if uses_cache && (!confirmed.get() || helper.as_ref().is_none_or(|h| !h.alive())) {
+                if helper.as_ref().is_none_or(|h| !h.alive()) { helper = start_helper(false).ok(); }
+                send(News::History(history(&vault, &mut helper)));
+                let why = if confirmed.get() { "Administrator history refreshed. Review it and choose again." }
+                    else { "Could not confirm administrator history. Nothing changed." };
+                send(News::Failed(why.into()));
+                continue;
+            }
             match a {
                 Ask::List => {
                     later.arrived();
