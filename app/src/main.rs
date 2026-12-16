@@ -129,8 +129,12 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
                 }
                 After::Save => save(h),
                 After::RunSetup(f) => {
-                    let (open, file) = (wide("open"), wide(&f.to_string_lossy()));
-                    if windows_sys::Win32::UI::Shell::ShellExecuteW(h, open.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL) as isize > 32 { PostMessageW(h, WM_CLOSE, 0, 0); }
+                    if let Err(reason) = f.launch() {
+                        APP.with(|a| if let Ok(mut a) = a.try_borrow_mut() {
+                            if let Some(a) = a.as_mut() { a.update = Some(live::Up::Failed(reason, false)); }
+                        });
+                        redraw(h);
+                    } else { PostMessageW(h, WM_CLOSE, 0, 0); }
                 }
                 After::Release(page) => {
                     // Only Shimatsu's own releases: what GitHub sent says where.

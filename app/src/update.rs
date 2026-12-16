@@ -265,20 +265,82 @@ pub fn latest() -> Result<Option<Release>, Fail> {
 }
 
 /// Downloads the setup and its signature, and keeps the setup only if the suite's key signed it and it's newer.
-pub fn fetch(r: &Release) -> Result<PathBuf, String> {
+pub fn fetch(r: &Release) -> Result<Receipt, String> {
     let (Some((name, url)), Some(sig)) = (&r.setup, &r.sig) else { return Err("This release has no signed setup. Its page has the download.".into()) };
     if !download_ok(url) || !download_ok(sig) { return Err(Fail::Sent.words()); }
     let data = get(url, MOST).map_err(|e| e.words())?;
     let s = get(sig, 4096).map_err(|e| e.words())?;
     let Some(file) = signed(&data, &s) else { return Err("This update's signature doesn't match, so it wasn't opened.".into()) };
     if !newer_setup(&file) || !file.eq_ignore_ascii_case(name) { return Err("This download isn't a newer Shimatsu, so it wasn't opened.".into()); }
-    let dir = std::env::temp_dir().join("shimatsu-update");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't save the update: {e}"))?;
+    let tmp = std::env::temp_dir();
+    let _parents = hold_dirs(&tmp).map_err(|_| "The update folder couldn't be checked.")?;
+    let dir = (0..64).map(|n| tmp.join(format!("shimatsu-update-{}-{n}", std::process::id())))
+        .find(|p| std::fs::create_dir(p).is_ok()).ok_or("Couldn't make a fresh update folder.")?;
+    let _held = hold_dirs(&dir).map_err(|_| "The update folder changed.")?;
     // Its own name, as signed, and nothing a page could choose.
     let to = dir.join(&file);
-    std::fs::write(&to, &data).map_err(|e| format!("Couldn't save the update: {e}"))?;
-    // Read back what lies there now: another program may have been quicker.
-    match std::fs::read(&to) { Ok(b) if b == data => Ok(to), _ => Err("The update changed on the disk after it was checked, so it wasn't opened.".into()) }
+    use std::io::Write;
+    let mut out = std::fs::File::create_new(&to).map_err(|_| "Couldn't reserve a new setup file.")?;
+    out.write_all(&data).and_then(|_| out.sync_all()).map_err(|_| "Couldn't finish saving the update.")?;
+    drop(out);
+    Ok(Receipt { path: to, signature: s })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Receipt { path: PathBuf, signature: Vec<u8> }
+
+fn hold_dirs(dir: &std::path::Path) -> std::io::Result<Vec<std::fs::File>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    if !dir.is_absolute() { return Err(std::io::ErrorKind::InvalidInput.into()); }
+    let mut held = vec![];
+    let mut path = PathBuf::new();
+    for c in dir.components() {
+        path.push(c);
+        match c {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => continue,
+            std::path::Component::Normal(_) => {}
+            _ => return Err(std::io::ErrorKind::InvalidInput.into()),
+        }
+        let f = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).open(&path)?;
+        let m = f.metadata()?;
+        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        held.push(f);
+    }
+    Ok(held)
+}
+
+impl Receipt {
+    #[cfg(test)]
+    pub fn sample() -> Self { Self { path: std::env::temp_dir().join("Shimatsu-Setup-9.0.0.exe"), signature: vec![] } }
+    fn checked(&self) -> Option<(Vec<std::fs::File>, std::fs::File)> {
+        use std::{io::Read, os::windows::fs::{MetadataExt, OpenOptionsExt}};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let parents = hold_dirs(self.path.parent()?).ok()?;
+        let f = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&self.path).ok()?;
+        let m = f.metadata().ok()?;
+        if !m.is_file() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || m.len() > MOST as u64 { return None; }
+        let mut data = Vec::new();
+        (&f).take(MOST as u64 + 1).read_to_end(&mut data).ok()?;
+        let name = signed(&data, &self.signature)?;
+        (newer_setup(&name) && self.path.file_name()?.to_str()? == name).then_some((parents, f))
+    }
+    pub fn launch(&self) -> Result<(), String> {
+        let _held = self.checked().ok_or("The setup could not be verified again. Nothing was opened.")?;
+        std::process::Command::new(&self.path).spawn().map(|_| ()).map_err(|_| "Windows couldn't open the verified setup.".into())
+    }
+}
+
+#[test]
+fn a_substituted_file_is_never_ready() {
+    let fake = Receipt { path: std::env::current_exe().unwrap(), signature: vec![3, 4] };
+    assert!(fake.checked().is_none());
+    assert!(hold_dirs(std::path::Path::new("relative")).is_err());
 }
 
 /// Once a day at most, and only if Settings says so. `checked`: when it last asked, in seconds since 1970.

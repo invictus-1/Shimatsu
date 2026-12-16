@@ -83,7 +83,7 @@ pub enum After { Command(u32), Title, Quit, /// Shows this in File Explorer: a f
     SaveList, /// Shimatsu's own page, in the browser.
     Web, /// The settings changed, so they're saved.
     Save, /// A newer setup, downloaded and signed by the suite's key: opened, and this window closes for it.
-    RunSetup(std::path::PathBuf), /// A release's page on Shimatsu's own GitHub, in the browser.
+    RunSetup(crate::update::Receipt), /// A release's page on Shimatsu's own GitHub, in the browser.
     Release(String), /// Registry Editor, opened at this key.
     Regedit(String) }
 

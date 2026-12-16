@@ -469,7 +469,7 @@ pub enum Up {
     Failed(String, bool),
     Fetching,
     /// Downloaded and signed by the suite's key: ready to open.
-    Ready(std::path::PathBuf),
+    Ready(crate::update::Receipt),
 }
 
 /// The whole look at this PC, which takes seconds on a full one: who lives where and who protects it. The list is read

@@ -333,7 +333,7 @@ fn updates_are_only_told() {
     let page = a.after.iter().any(|x| matches!(x, After::Release(_)));
     // Installed: downloaded and checked by the worker. Portable (as this test may run): its page opens instead.
     assert!(fetched != page);
-    tell.send(News::Update(Up::Ready(std::env::temp_dir().join("Shimatsu-Setup-9.0.0.exe")))).unwrap();
+    tell.send(News::Update(Up::Ready(crate::update::Receipt::sample()))).unwrap();
     a.news();
     assert!(a.after.iter().any(|x| matches!(x, After::RunSetup(_))));
     // Check now, once while it asks.
