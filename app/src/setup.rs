@@ -612,6 +612,7 @@ impl Setup {
         }
         a.cv.text(F::Semi, R::new(lx, y, w, g), t.ink, label);
         let h = g + a.para(lx, y + g, pw, under, F::Body, t.muted, 1.4);
+        a.labels.push((Act::Setup(act), format!("{label}, {}", if f > 0.5 { "checked" } else { "unchecked" })));
         a.hit(R::new(x, y, w, h), Act::Setup(act));
         h + a.p(13.0)
     }
@@ -634,12 +635,14 @@ impl Setup {
             }
         }
         self.a.cv.text_c(F::Bold, r, t.on_accent, label);
+        self.a.labels.push((act, label.to_string()));
         self.a.hit(r, act);
         r.x
     }
     fn render(&mut self) {
         let t = self.a.t();
         self.a.hits.clear();
+        self.a.labels.clear();
         let full = self.a.cv.full();
         let px = self.a.p(PANE);
         let since = if self.motion { self.now - self.from } else { 9.0 };
@@ -814,6 +817,10 @@ unsafe fn act(h: HWND, a: Act) {
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
+        WM_GETOBJECT if lp as i32 == -25 => return crate::access::object(h, wp, lp),
+        crate::access::FOCUS => {
+            with(|s| if let Some(x) = crate::access::requested(h, &s.a) { s.at = s.a.hits.iter().position(|v| v.1 == x); });
+        }
         WM_NCCALCSIZE if wp != 0 => return 0, // no border of Windows' own, but its shadow and corners stay
         WM_NCHITTEST => {
             let mut p = POINT { x: xy(lp).0, y: xy(lp).1 };
@@ -872,11 +879,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let dc = BeginPaint(h, &mut ps);
             with(|s| { s.render(); BitBlt(dc, 0, 0, s.a.cv.w, s.a.cv.h, s.a.cv.dc, 0, 0, SRCCOPY); });
             EndPaint(h, &ps);
+            with(|s| crate::access::paint(h, &s.a, s.at.and_then(|i| s.a.hits.get(i)).map(|v| v.1)));
             return 0;
         }
         // Not while files are being changed.
         WM_CLOSE if with(|s| s.screen == Screen::Work) == Some(true) => return 0,
-        WM_DESTROY => { PostQuitMessage(0); return 0; }
+        WM_DESTROY => { crate::access::close(); PostQuitMessage(0); return 0; }
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     InvalidateRect(h, null(), 0);

@@ -19,6 +19,14 @@ resvg = { version = "0.48.1", default-features = false }
 # Checks the suite's signature on a downloaded update (update.rs). No other crates of its own.
 minisign-verify = "0.2"
 
+# The same bindings as shimatsu-list. UI Automation needs COM interface implementations.
+[dependencies.windows]
+version = "=0.62.2"
+features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Accessibility"]
+
+[dependencies.windows-core]
+version = "=0.62.2"
+
 [dependencies.windows-sys]
 version = "0.61.2"
 features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_System_SystemInformation", "Win32_System_Time", "Win32_UI_Shell_Common", "Win32_System_IO", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"]

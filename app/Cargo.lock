@@ -247,6 +247,8 @@ dependencies = [
  "shimatsu-core",
  "shimatsu-list",
  "shimatsu-remove",
+ "windows",
+ "windows-core",
  "windows-sys",
 ]
 

@@ -4,6 +4,7 @@
 //! The window is drawn the way Saihai's is: one bitmap, our own title bar, Windows' own borders.
 #![windows_subsystem = "windows"]
 
+mod access;
 mod art;
 mod demo;
 mod gfx;
@@ -260,6 +261,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     let down = |k: u16| GetKeyState(k as i32) < 0;
     match m {
         // Keep Windows' own side and bottom borders (resizing, shadow, snapping); take over the top.
+        WM_GETOBJECT if lp as i32 == -25 => {
+            redraw(h);
+            return access::object(h, wp, lp);
+        }
+        access::FOCUS => {
+            with(h, |a| if let Some(x) = access::requested(h, a) { a.keyboard = Some(x); });
+            redraw(h);
+            return 0;
+        }
         WM_NCCALCSIZE => {
             let r = lp as *mut RECT;
             let top = (*r).top;
@@ -334,6 +344,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // Only the title bar asked to be drawn: the rest is still there.
             with(h, |a| { if strip <= a.cv.px(ui::TOP) && a.ready { a.breathe(); } else { a.render(); a.ready = true; } BitBlt(dc, 0, 0, a.cv.w, strip.clamp(0, a.cv.h), a.cv.dc, 0, 0, SRCCOPY); });
             EndPaint(h, &ps);
+            with(h, |a| if strip > a.cv.px(ui::TOP) { access::paint(h, a, a.keyboard); });
             return 0;
         }
         WM_DROPFILES => {
@@ -363,7 +374,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         setup::WM_BUSY => return with(h, |a| a.busy()).unwrap_or(true) as isize,
         WM_NEWS => { if with(h, |a| a.news()) == Some(true) { redraw(h); } return 0; }
         WM_ENDSESSION => { if wp != 0 { save(h); problems::finish(); } return 0; }
-        WM_DESTROY => { save(h); with(h, |a| if let Some(l) = &a.live { l.close(); }); problems::finish(); PostQuitMessage(0); return 0; }
+        WM_DESTROY => { access::close(); save(h); with(h, |a| if let Some(l) = &a.live { l.close(); }); problems::finish(); PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
