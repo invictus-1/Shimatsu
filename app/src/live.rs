@@ -15,7 +15,7 @@ pub enum Ask {
     List,
     /// These, one after the other; quietly where they allow it if there are several.
     /// The programs, and how quiet their uninstallers are: never (0), for several (1), whenever they can (2).
-    Remove(Vec<Program>, u8),
+    Remove(Vec<Program>, u8, bool),
     /// Deletes for good what has been in the box longer than `KEEP` days.
     Tidy,
     /// What was ticked, by removal and by what was found.
@@ -635,7 +635,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                     let n = if days == 0 { 0 } else { vault.as_mut().map_or(0, |v| v.tidy(now(), days)) };
                     if n > 0 { send(News::History(history(&vault, &mut helper))); }
                 }
-                Ask::Remove(progs, quiet) => {
+                Ask::Remove(progs, quiet, mut point) => {
                     let world = whole!();
                     let several = match quiet { 0 => false, 1 => progs.len() > 1, _ => true };
                     let mut done = vec![];
@@ -653,6 +653,17 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                         send(News::Stage(Stage::Looking(name.clone())));
                         let b = remove::before(&p, &world);
                         let way = remove::way(&p, several);
+                        if point && !matches!(way, Way::Refused(_)) && remove::still_there(&p) {
+                            send(News::Stage(Stage::Finding("Checking a Windows restore point".into())));
+                            if helper.as_ref().is_none_or(|h| !h.alive()) { helper = start_helper(false).ok(); }
+                            if !helper.as_mut().is_some_and(|h| h.restore_point()) {
+                                done.push(Done { program: p.clone(), outcome: Outcome::Not("Stopped before removal. Windows couldn't confirm a restore point. Check System Protection or turn off Restore point in Settings.".into()), found: vec![] });
+                                rounds.push((p, b, vec![]));
+                                break;
+                            }
+                            point = false;
+                            if q.load(Relaxed) || st.load(Relaxed) { break; }
+                        }
                         // Installed for everyone: removing it needs administrator rights. The helper runs it,
                         // so Windows asks once for all of them, not once for each. But not for a program that protects this PC:
                         // its own uninstaller opens by itself, and Windows asks about that one.

@@ -248,6 +248,9 @@ impl Helper {
         }
         Ok(s)
     }
+    pub fn restore_point(&mut self) -> bool {
+        self.ask("RESTOREPOINT").is_ok_and(|r| r == ["READY"])
+    }
     pub fn jobs(&mut self) -> Result<Vec<Job>, String> { Ok(self.ask("JOBS")?.iter().filter_map(|l| Job::read(l)).collect()) }
 }
 impl Job {
@@ -260,6 +263,59 @@ impl Job {
         let f: Vec<&str> = l.split('\t').collect();
         match f.as_slice() { ["JOB", id, t, time, b, n, k, p, what @ ..] => Some(Job { what: what.iter().filter_map(|w| { let (w, b) = w.split_once(',')?; Some((uhs(w)?, b.parse().ok()?)) }).collect(), id: uhs(id)?, title: uhs(t)?, time: time.parse().ok()?, bytes: b.parse().ok()?, things: n.parse().ok()?, keep: *k == "1", program: unhex(p)? }), _ => None }
     }
+}
+
+// An append-only log under the administrator's protected folder. Reserve the
+// attempt before asking Windows so a crash or a second window cannot repeat it.
+fn once_per_day(log: &str, now: u64) -> Option<bool> {
+    if log.is_empty() { return None; }
+    if !log.ends_with('\n') { return Some(false); }
+    let Some((at, result)) = log.lines().last().and_then(|l| l.split_once(' ')) else { return Some(false) };
+    let Ok(at) = at.parse::<u64>() else { return Some(false) };
+    if now < at { return Some(false); }
+    (now - at < 86400).then_some(result == "ready")
+}
+
+fn request_point() -> Option<bool> {
+    use std::{io::{Read, Write}, os::windows::fs::{MetadataExt, OpenOptionsExt}, time::{SystemTime, UNIX_EPOCH}};
+    use windows_sys::Win32::System::Restore::*;
+    let base = admin_box();
+    let dir = join(parent(&base).ok()?.0, &w("Restore"));
+    shimatsu_core::vault::own_box(&dir).ok()?;
+    let path = std::path::PathBuf::from(show(&dir)).join("requests.txt");
+    let mut file = std::fs::OpenOptions::new().read(true).append(true).create(true)
+        .share_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || meta.len() > 1024 * 1024 { return None; }
+    let mut log = String::new();
+    file.read_to_string(&mut log).ok()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    if let Some(ok) = once_per_day(&log, now) { return Some(ok); }
+    writeln!(file, "{now} pending").ok()?;
+    file.sync_all().ok()?;
+    let mut info = RESTOREPOINTINFOW { dwEventType: BEGIN_SYSTEM_CHANGE, dwRestorePtType: APPLICATION_UNINSTALL, ..Default::default() };
+    let description = wide("Shimatsu before removal");
+    let mut label = [0u16; 256];
+    label[..description.len()].copy_from_slice(&description);
+    info.szDescription = label;
+    let mut status = STATEMGRSTATUS::default();
+    if unsafe { SRSetRestorePointW(&info, &mut status) } == 0 || status.nStatus != ERROR_SUCCESS { return None; }
+    info.dwEventType = END_SYSTEM_CHANGE;
+    info.llSequenceNumber = status.llSequenceNumber;
+    if unsafe { SRSetRestorePointW(&info, &mut status) } == 0 || status.nStatus != ERROR_SUCCESS || info.llSequenceNumber <= 0 { return None; }
+    writeln!(file, "{now} ready").ok()?;
+    file.sync_all().ok()?;
+    Some(true)
+}
+
+#[test]
+fn point_limit_survives_restart_failure_and_clock_change() {
+    assert_eq!(once_per_day("", 10), None);
+    assert_eq!(once_per_day("10 pending\n", 12), Some(false));
+    assert_eq!(once_per_day("10 pending\n10 ready\n", 86409), Some(true));
+    assert_eq!(once_per_day("10 ready\n", 86410), None);
+    assert_eq!(once_per_day("10 ready\n", 2), Some(false));
+    assert_eq!(once_per_day("partial", 100000), Some(false));
 }
 
 fn getrandom(b: &mut [u8]) -> Result<(), ()> {
@@ -483,6 +539,9 @@ pub fn serve_for(parent: u32, token: &str, erase: &str) -> i32 {
                         }
                         None => { pipe.send(&format!("NO\t{}", hs("Nothing was being watched."))); }
                     }
+                }
+                ["RESTOREPOINT"] if runs.is_empty() && watching.is_none() => {
+                    pipe.send(if request_point().unwrap_or(false) { "READY" } else { "UNAVAILABLE" });
                 }
                 ["JOBS"] => {
                     if open(&mut vault).is_ok() {

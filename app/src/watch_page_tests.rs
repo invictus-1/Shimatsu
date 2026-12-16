@@ -96,7 +96,7 @@ fn an_installed_program_is_never_taken_back_by_force() {
     tell.send(News::Listed(vec![program("Lantern")])).unwrap();
     a.news();
     a.act(Act::TakeBack);
-    assert!(asked.try_iter().any(|x| matches!(x, Ask::Remove(p, _) if p[0].name == "Lantern")));
+    assert!(asked.try_iter().any(|x| matches!(x, Ask::Remove(p, _, false) if p[0].name == "Lantern")));
 }
 /// A double click asks once. What comes late is only shown while the person still waits for it.
 #[test]
@@ -284,7 +284,7 @@ fn the_kept_list_is_only_for_showing() {
     assert_eq!(a.progs.iter().map(|p| (p.name.as_str(), p.ticked)).collect::<Vec<_>>(), [("Lantern", true), ("Birch", false)]);
     a.notice = None;
     a.begin(vec!["#0".into()]);
-    assert!(asked.try_iter().any(|x| matches!(x, Ask::Remove(p, _) if p.len() == 1 && p[0].name == "Lantern")));
+    assert!(asked.try_iter().any(|x| matches!(x, Ask::Remove(p, _, false) if p.len() == 1 && p[0].name == "Lantern")));
 }
 /// Windows' list changed: read again on the Programs page when nothing is going on, never in the middle of something.
 #[test]

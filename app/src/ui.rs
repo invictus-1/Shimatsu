@@ -109,15 +109,16 @@ pub struct Prefs {
     pub updates: u8,
     /// When it last asked by itself, in seconds since 1970.
     pub checked: u64,
+    pub point: bool,
 }
 pub const KEEP: [u64; 3] = [7, 30, 90];
-impl Default for Prefs { fn default() -> Prefs { Prefs { motion: 0, keep: 1, tick: 0, quiet: 1, tell: 0, updates: 0, checked: 0 } } }
+impl Default for Prefs { fn default() -> Prefs { Prefs { motion: 0, keep: 1, tick: 0, quiet: 1, tell: 0, updates: 0, checked: 0, point: false } } }
 impl Prefs {
     pub fn days(&self) -> u64 { KEEP[(self.keep as usize).min(KEEP.len() - 1)] }
-    pub fn text(&self) -> String { format!("motion={}\nkeep={}\ntick={}\nquiet={}\ntell={}\nupdates={}\nchecked={}\n", self.motion, self.days(), self.tick, self.quiet, self.tell, self.updates, self.checked) }
+    pub fn text(&self) -> String { format!("motion={}\nkeep={}\ntick={}\nquiet={}\ntell={}\nupdates={}\nchecked={}\npoint={}\n", self.motion, self.days(), self.tick, self.quiet, self.tell, self.updates, self.checked, self.point as u8) }
     pub fn read(&mut self, k: &str, v: &str) {
         let Ok(n) = v.parse::<u64>() else { return };
-        match k { "motion" => self.motion = n.min(1) as u8, "keep" => self.keep = KEEP.iter().position(|&d| d == n).unwrap_or(1) as u8, "tick" => self.tick = n.min(1) as u8, "quiet" => self.quiet = n.min(2) as u8, "tell" => self.tell = n.min(1) as u8, "updates" => self.updates = n.min(1) as u8, "checked" => self.checked = n, _ => {} }
+        match k { "motion" => self.motion = n.min(1) as u8, "keep" => self.keep = KEEP.iter().position(|&d| d == n).unwrap_or(1) as u8, "tick" => self.tick = n.min(1) as u8, "quiet" => self.quiet = n.min(2) as u8, "tell" => self.tell = n.min(1) as u8, "updates" => self.updates = n.min(1) as u8, "checked" => self.checked = n, "point" => self.point = n == 1, _ => {} }
     }
 }
 /// 1240 as "1,240".
@@ -799,6 +800,7 @@ impl App {
                     2 => self.prefs.tick = k,
                     3 => self.prefs.quiet = k,
                     9 => self.prefs.updates = k,
+                    10 => self.prefs.point = k == 1,
                     4 => {
                         if !self.is_live() { (self.always.on, self.always.runs, self.always.paused) = (k == 1, k == 1, false); return; }
                         let done = if k == 0 { crate::tray::turn_off() } else if self.always.runs && self.always.on { crate::tray::go_on() } else { crate::tray::turn_on() };
@@ -875,7 +877,7 @@ impl App {
             self.stopping = false;
             self.notice = None;
             self.stage = Some(Stage::Looking(self.round[0].clone()));
-            l.ask(Ask::Remove(progs, self.prefs.quiet));
+            l.ask(Ask::Remove(progs, self.prefs.quiet, self.prefs.point));
             return;
         }
         self.queue = keys;
@@ -2598,6 +2600,8 @@ impl App {
         if w8.can && w8.on { rows.push((5, "After an installation", vec!["Say so", "Say nothing"], pr.tell, if pr.tell == 0 { "A small message says what was installed. Not for updates.".into() } else { "Shimatsu says nothing. What it noted is on the Watch page.".into() })); }
         // Updates goes through this same loop: drawn by a loop of its own, rustc 1.99's LLVM crashed on it in release
         // builds ("SmallVector unable to grow").
+        rows.push((10, "Restore point", vec!["Off", "Before removing"], pr.point as u8,
+            "Asks Windows at most once in 24 hours. Needs administrator rights. Windows may reuse a recent point. If it cannot confirm one, removal stops.".into()));
         rows.push((9, "Updates", vec!["Once a day", "Only when I ask"], pr.updates, self.update_words()));
         // Narrow: the names only as wide as the longest needs, so the choices have room.
         let widest = rows.iter().map(|r| self.cv.width(F::Semi, r.1)).max().unwrap_or(0) + self.p(20.0);
@@ -2822,6 +2826,13 @@ mod tests {
         a.stage = None;
         a.act(Act::GroupTick(0));
         assert!(!a.groups[0].items[0].ticked && !a.groups[0].items[2].ticked);
+    }
+    #[test]
+    fn restore_point_is_optional_and_remembered() {
+        let mut p = Prefs::default();
+        assert!(!p.point);
+        p.read("point", "1");
+        assert!(p.point && p.text().contains("point=1"));
     }
     #[test]
     fn tab_order_round_trips_on_every_page() {
