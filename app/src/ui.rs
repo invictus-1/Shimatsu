@@ -189,6 +189,8 @@ pub struct App {
     pub press: Option<Act>,
     pub maximized: bool,
     pub focused: bool,
+    pub keyboard: Option<Act>,
+    pub labels: Vec<(Act, String)>,
     details: Option<R>,
     detail_offset: f32,
     detail_room: f32,
@@ -365,7 +367,7 @@ impl App {
             groups: demo::leftovers(), item: (1, 5), cleaned: None, history: demo::history(),
             starts: [("Cobalt Player", "Cobalt Tray", 0x1f6f8b, "Starts when you sign in", true), ("Fern Backup", "Fern Backup Agent", 0x3b7d3f, "Starts when you sign in", true), ("Kite Browser", "Kite Update", 0xc8502b, "Scheduled task, every hour", true), ("Maple Notes", "Quick Note", 0xa8620e, "Starts when you sign in", false), ("Quill PDF", "Quill Quickstart", 0x8c2f39, "Starts when you sign in", true)].into_iter().map(|(program, name, color, how, on)| Start { name: name.into(), program: program.into(), color, how: how.into(), on, locked: false, entry: None }).collect(),
             turned_off: [false; 2], start: 0, room: 0.0, scroll: 0.0, queue: vec![], going: None, removed: 0, stopping: false,
-            hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, details: None, detail_offset: 0.0, detail_room: 0.0, detail_of: None, wrapping_details: false, smooth: true, after: vec![],
+            hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, keyboard: None, labels: vec![], details: None, detail_offset: 0.0, detail_room: 0.0, detail_of: None, wrapping_details: false, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
             live: None, real: vec![], loading: false, kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
             witems: vec![], wsel: None, fresh: vec![], narrow: false, side: false, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
@@ -394,7 +396,7 @@ impl App {
                 News::Records(r) => !r.iter().map(|r| &r.file).eq(self.records.iter().map(|r| &r.file)),
                 _ => false,
             };
-            if moved { self.hits.clear(); self.press = None; self.menu = None; }
+            if moved { self.keyboard = None; self.hits.clear(); self.press = None; self.menu = None; }
             match n {
                 News::Kept(all) => {
                     self.progs = all.iter().enumerate().map(|(i, p)| prog_of(i, p)).collect();
@@ -966,8 +968,15 @@ impl App {
     }
     /// The menu key, or Shift+F10: the menu for what is picked on this page.
     pub fn menu_key(&mut self) {
+        if let Some(a) = self.keyboard.filter(|a| self.spot(*a).is_some()) {
+            if let Some((x, y)) = self.spot(a) {
+                self.right_click(x, y);
+                if let Some(m) = &mut self.menu { m.sel = Some(0); }
+                return;
+            }
+        }
         let a = match self.page {
-            Page::Programs if !self.progs.is_empty() => Act::Pick(self.sel),
+            Page::Programs if self.shown().contains(&self.sel) => Act::Pick(self.sel),
             Page::Leftovers if !self.groups.is_empty() && self.cleaned.is_none() => Act::Item(self.item.0, self.item.1),
             Page::Watch if self.watched.is_some() => match self.wsel { Some(i) => Act::WRow(i), None => return },
             _ => return,
@@ -1047,7 +1056,7 @@ impl App {
         self.after.push(After::Save);
     }
     pub fn tidy(&self) { live::KEEP.store(self.prefs.days(), std::sync::atomic::Ordering::Relaxed); self.ask(Ask::Tidy); }
-    pub fn mouse_down(&mut self, x: i32, y: i32) { self.press = self.at(x, y); if self.press != Some(Act::Find) { self.finding = false; } if self.menu.is_some() && !matches!(self.press, Some(Act::Menu(_))) { self.menu = None; self.press = None; } }
+    pub fn mouse_down(&mut self, x: i32, y: i32) { self.keyboard = None; self.press = self.at(x, y); if self.press != Some(Act::Find) { self.finding = false; } if self.menu.is_some() && !matches!(self.press, Some(Act::Menu(_))) { self.menu = None; self.press = None; } }
     pub fn mouse_up(&mut self, x: i32, y: i32) {
         let a = self.at(x, y);
         if let (Some(p), Some(a)) = (self.press.take(), a) { if p == a { self.act(a); } }
@@ -1079,6 +1088,33 @@ impl App {
     fn ends(&mut self, end: i32, bottom: i32) { self.room = (self.scroll + (end - bottom) as f32 / self.cv.scale).max(0.0); }
     /// The search box is only where it finds something.
     fn can_find(&self) -> bool { matches!(self.page, Page::Programs | Page::History | Page::Startup) && !self.side }
+    pub fn stops(&self) -> impl Iterator<Item = (R, Act)> + '_ {
+        self.hits.iter().copied().filter(|(r,a)| r.w > 0 && r.h > 0 &&
+            !matches!(a, Act::No | Act::Nothing | Act::MenuClose) &&
+            self.menu.is_some() == matches!(a, Act::Menu(_)))
+    }
+    pub fn tab(&mut self, reverse: bool) {
+        self.finding = false;
+        if self.menu.is_some() { self.key(if reverse { 0x26 } else { 0x28 }, false); return; }
+        let list: Vec<_> = self.stops().map(|(_, a)| a).collect();
+        if list.is_empty() { self.keyboard = None; return; }
+        let at = list.iter().position(|a| self.keyboard == Some(*a));
+        let next = if reverse { (at.unwrap_or(0) + list.len() - 1) % list.len() } else { at.map_or(0, |i| (i+1) % list.len()) };
+        self.keyboard = Some(list[next]);
+    }
+    fn focus_mark(&mut self) {
+        if self.menu.is_some() { return; }
+        let Some(a) = self.keyboard else { return };
+        let found = self.stops().find(|(_, act)| *act == a);
+        let Some((r, _)) = found else { self.keyboard = None; return };
+        let e = self.p(2.0).max(2);
+        let c = self.t().accent_ink;
+        for (r, ink) in [(r.inset(1), self.t().bg), (r.inset(1 + e), c)] {
+            if r.h <= 2 * e || r.w <= 2 * e { continue; }
+            for y in [r.y, r.bottom() - e] { self.cv.fill(R::new(r.x, y, r.w, e), ink); }
+            for x in [r.x, r.right() - e] { self.cv.fill(R::new(x, r.y, e, r.h), ink); }
+        }
+    }
     pub fn key(&mut self, k: u32, ctrl: bool) {
         if let Some(m) = self.menu.as_mut() {
             let n = m.items.len();
@@ -1091,6 +1127,16 @@ impl App {
             }
             return;
         }
+        if matches!(k, 0x0D | 0x20) && !self.finding {
+            if let Some(a) = self.keyboard {
+                if self.stops().any(|(_, x)| x == a) {
+                    self.keyboard = None;
+                    self.act(a);
+                }
+                return;
+            }
+        }
+        if matches!(k, 0x26 | 0x28 | 0x1B | 0x21..=0x24) { self.keyboard = None; }
         match k {
             0x21 | 0x22 if ctrl && self.details.is_some() => self.detail_by(if k == 0x21 { -240.0 } else { 240.0 }),
             0x46 if ctrl => self.finding = self.can_find(), // Ctrl+F
@@ -1114,7 +1160,7 @@ impl App {
                 }
             }
             0x20 if self.page == Page::Programs && !self.finding => self.act(Act::Tick(self.sel)),
-            0x2E if self.page == Page::Programs => self.act(Act::UninstallOne),
+            0x2E if self.page == Page::Programs && !self.finding && self.keyboard.is_none() => self.act(Act::UninstallOne),
             // Page up and down, the end and the beginning.
             0x21 => self.wheel(4.0),
             0x22 => self.wheel(-4.0),
@@ -1148,6 +1194,7 @@ impl App {
     }
     fn draw(&mut self) {
         self.hits.clear();
+        self.labels.clear();
         self.tips.clear();
         self.detail_room = 0.0;
         self.details = None;
@@ -1191,6 +1238,7 @@ impl App {
             crate::scene::burst(&mut self.cv, t, (x + w * 0.12, y + main.h as f32 * 0.42), (x + w * 0.62, y + main.h as f32 * 0.2), s, 110);
         }
         self.cv.unclip(old);
+        self.focus_mark();
         self.draw_tip();
         self.draw_menu();
     }
@@ -1363,6 +1411,7 @@ impl App {
         if let Some(p) = icon { self.cv.icon(p, cx, y + (h - is) / 2, is, ink); cx += is + self.p(8.0); }
         self.cv.text(f, R::new(cx, y, tw + 2, h), ink, label);
         self.hit(r, a);
+        self.labels.push((a, label.to_string()));
         w
     }
     pub fn button_w(&self, small: bool, main: bool, icon: bool, label: &str) -> i32 {
@@ -2564,6 +2613,7 @@ impl App {
                 // One that would run past the edge starts a line of its own.
                 if bx > x0 + lw + self.p(10.0) && bx + self.button_w(true, k as u8 == *on, false, c) > x0 + w { bx = x0 + lw + self.p(10.0); y += self.p(30.0 + 8.0); }
                 bx += self.button(bx, y, true, k as u8 == *on, None, c, Act::Set(*r, k as u8)) + self.p(8.0);
+                self.labels.push((Act::Set(*r, k as u8), format!("{label}, {c}{}", if k as u8 == *on { ", selected" } else { "" })));
             }
             y += self.p(30.0 + 6.0);
             y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), said, F::Body, t.muted, 1.45) + self.p(12.0);
@@ -2772,6 +2822,25 @@ mod tests {
         a.stage = None;
         a.act(Act::GroupTick(0));
         assert!(!a.groups[0].items[0].ticked && !a.groups[0].items[2].ticked);
+    }
+    #[test]
+    fn tab_order_round_trips_on_every_page() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1320, 812);
+        for (page, ..) in PAGES {
+            a.act(Act::Page(page));
+            a.render();
+            let list: Vec<_> = a.stops().map(|(_, act)| act).collect();
+            assert!(!list.is_empty());
+            a.keyboard = None;
+            for act in &list { a.tab(false); assert_eq!(a.keyboard, Some(*act), "{page:?}"); }
+            a.tab(false);
+            a.tab(true);
+            assert_eq!(a.keyboard.as_ref(), list.last());
+        }
+        a.keyboard = Some(Act::Page(Page::History));
+        a.key(0x0D, false);
+        assert_eq!(a.page, Page::History);
     }
     #[test]
     fn long_folder_keeps_the_buttons_and_scrolls_separately() {

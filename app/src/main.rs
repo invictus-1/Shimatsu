@@ -304,7 +304,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             return 0;
         }
         WM_MOUSEWHEEL => { with(h, |a| a.wheel((wp >> 16) as i16 as f32 / 120.0)); redraw(h); return 0; }
-        WM_KEYDOWN => { with(h, |a| a.key(wp as u32, down(VK_CONTROL))); redraw(h); return 0; }
+        WM_KEYDOWN => { with(h, |a| if wp == VK_TAB as usize { a.tab(down(VK_SHIFT)); } else { a.key(wp as u32, down(VK_CONTROL)); }); redraw(h); return 0; }
         WM_CHAR => { if let Some(c) = char::from_u32(wp as u32) { with(h, |a| a.typed(c)); redraw(h); } return 0; }
         WM_ACTIVATE => { with(h, |a| { a.focused = wp & 0xffff != 0; if a.focused { a.refresh(); } }); redraw(h); }
         WM_SIZE => {
@@ -519,6 +519,16 @@ fn shots(dir: PathBuf) {
             hidden.act(Act::Visibility(hidden.sel));
             hidden.act(Act::Filter(5));
             snap(&mut hidden, &format!("hidden-{}", t.id));
+        }
+        if i == 0 {
+            let mut keys = fresh(i);
+            keys.render();
+            keys.tab(false);
+            snap(&mut keys, "keyboard");
+            keys.progs[keys.sel].folder = "Sample folder ".repeat(90);
+            keys.render();
+            keys.key(0x22, true);
+            snap(&mut keys, "details");
         }
         // Every page in the first two themes, and the leftovers in all, because they use every kind's colour.
         a.act(Act::Page(Page::Leftovers));
