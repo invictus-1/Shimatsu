@@ -83,8 +83,7 @@ pub struct Before {
 }
 pub fn before(p: &Program, t: &World) -> Before {
     let who = Who::of(p);
-    let s = Scan::new(t);
-    let others = others(p, t);
+    let (s, others) = inventory(p, t);
     let rec = list::watch::of(&p.keys, &list::watch::all());
     let uninstall = |n: &[u16]| show(&up(n)).contains("\\CURRENTVERSION\\UNINSTALL\\");
     let settings = find::find_with(&who, &others, &s, t, rec.as_ref()).into_iter().filter(|f| matches!(f.group, Group::Certain | Group::Probably)).filter_map(|f| match f.thing {
@@ -125,9 +124,20 @@ pub fn still_there(p: &Program) -> bool {
 }
 
 /// What stayed behind, sorted by kind. Call once it's gone, with what was known before.
+// Two independent readers of the same World. Always join before matching, saving or removing.
+// Never reuse the inventory taken before the uninstaller for the look afterwards.
+fn inventory(p: &Program, t: &World) -> (Scan, Vec<Who>) {
+    std::thread::scope(|scope| {
+        let other = std::thread::Builder::new().spawn_scoped(scope, || others(p, t));
+        let scan = Scan::new(t);
+        let owners = match other { Ok(h) => h.join().expect("program inventory"), Err(_) => others(p, t) };
+        (scan, owners)
+    })
+}
+
 pub fn leftovers(p: &Program, b: &Before, t: &World) -> Vec<Found> {
-    let s = Scan::new(t);
-    find::find_with(&b.who, &others(p, t), &s, t, b.rec.as_ref())
+    let (s, others) = inventory(p, t);
+    find::find_with(&b.who, &others, &s, t, b.rec.as_ref())
 }
 
 /// What the core is asked to take for something found.

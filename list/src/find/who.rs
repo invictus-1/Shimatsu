@@ -59,6 +59,19 @@ pub struct Who {
     pub forced: bool,
 }
 
+#[test]
+fn cached_paths_keep_the_same_owner() {
+    let home = |s: &str| Who { homes: vec![w(s)], ..Who::default() };
+    let me = home(r"Q:\ÉTOILE");
+    for other in [r"Q:\ÉTOILE", r"Q:\ÉTOILE\A", r"Q:\É", r"Q:\STAR"] {
+        let others = [home(other)];
+        let ours = me.references(&others);
+        for s in [r"Q:\ÉTOILE\A\T.EXE", r"Q:/ÉTOILE/B", r"Q:\ÉTOILE PRO", r"Q:\\ÉTOILE", r"Q:\ÉTOILE|Q:\STAR", ""] {
+            assert_eq!(ours(s), me.depth(s) > others[0].depth(s), "{s} / {other}");
+        }
+    }
+}
+
 impl Who {
     /// Only what's needed to recognise another program.
     pub fn light(p: &Program) -> Who {
@@ -116,7 +129,23 @@ impl Who {
     /// "C:\\LANTERN PAINT" isn't mentioned by "C:\\LANTERN PAINT PRO".
     pub fn depth(&self, text: &str) -> usize {
         let t = text.replace('/', "\\").replace("\\\\", "\\");
-        self.homes.iter().map(|h| show(h)).filter(|h| t.match_indices(h.as_str()).any(|(i, _)| t[i + h.len()..].chars().next().is_none_or(|c| "\\\"';|,<>)]}\r\n\t\0=".contains(c)))).map(|h| h.len()).max().unwrap_or(0)
+        self.homes.iter().map(|h| show(h)).filter(|h| Self::mentions(&t, h)).map(|h| h.len()).max().unwrap_or(0)
+    }
+    fn mentions(t: &str, h: &str) -> bool { t.match_indices(h).any(|(i, _)| t[i + h.len()..].chars().next().is_none_or(|c| "\\\"';|,<>)]}\r\n\t\0=".contains(c))) }
+
+    /// Compare many references from one scan. Convert each home once and each reference once.
+    pub(super) fn references(&self, others: &[Who]) -> impl Fn(&str) -> bool {
+        let mine: Vec<_> = self.homes.iter().map(|h| show(h)).collect();
+        let theirs: Vec<_> = others.iter().flat_map(|o| &o.homes).map(|h| show(h)).collect();
+        move |text| {
+            let fixed;
+            let t = if text.contains('/') || text.contains(r"\\") {
+                fixed = text.replace('/', "\\").replace("\\\\", "\\");
+                &fixed
+            } else { text };
+            let depth = mine.iter().filter(|h| Self::mentions(t, h)).map(|h| h.len()).max().unwrap_or(0);
+            depth != 0 && !theirs.iter().any(|h| h.len() >= depth && Self::mentions(t, h))
+        }
     }
     /// Is this path, in capitals, in one of its folders?
     pub fn holds(&self, path: &[u16]) -> bool { self.homes.iter().any(|h| within(path, h)) }

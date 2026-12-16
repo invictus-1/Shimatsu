@@ -489,8 +489,9 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
     // Entries elsewhere in the registry that name its files.
     let mut progids = HashSet::new();
     let mut runs = vec![];
+    let ours = who.references(others);
     for r in &s.refs {
-        if !o.ours(&r.text) { continue; }
+        if !ours(&r.text) { continue; }
         let proof = if r.what == What::Run { match o.starts(&r.text) { None => continue, Some(true) => Proof::Points, Some(false) => Proof::Hints { maker: false, day: false } } } else { Proof::Points };
         let f = file_in(&r.text, &who.homes);
         let (kind, what) = match r.what {
