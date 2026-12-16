@@ -499,7 +499,8 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
         let maker = !m.is_empty() && who.maker_named(m);
         if !m.is_empty() && !maker { continue; }
         let rival = others.iter().find(|x| x.named(n) && (m.is_empty() || x.maker_named(m)));
-        let Some((text, values)) = key_text(k) else { continue };
+        if Key::open(None, k, READ, false).is_err() { continue; }
+        let Some((text, values)) = key_text(k) else { o.unread_key(k.clone(), Kind::Settings, if maker { Proof::Hints { maker, day: false } } else { Proof::Name }, rival); continue };
         if matches!(o.whose(&text), Some(Err(_))) { continue; }
         let proof = if who.depth(&text) > 0 { Proof::Points } else if maker { Proof::Hints { maker, day: false } } else { Proof::Name };
         o.add(Thing::Key(k.clone()), Kind::Settings, proof, format!("A key in the registry with {}", many(values as u64, "value", "values")), (0, 0), rival);
@@ -618,6 +619,16 @@ fn key_text(k: &[u16]) -> Option<(String, usize)> {
 }
 
 impl<'a> Out<'a> {
+    /// A key too large or deep to read through, or partly unreadable: shown, never ticked, so the person knows it's there.
+    fn unread_key(&mut self, k: Name, kind: Kind, proof: Proof, rival: Option<&Who>) {
+        let before = self.v.len();
+        self.add(Thing::Key(k), kind, proof, "A key in the registry too large to check fully".into(), (0, 0), rival);
+        if let Some(f) = self.v.get_mut(before) {
+            f.says += " Shimatsu couldn't read all of it, so it isn't ticked.";
+            f.ticked = false;
+            if f.group == Group::Certain { f.group = Group::Probably; }
+        }
+    }
     /// What the setup made that wasn't found by its name or by what it points to: only the watching knows it.
     /// Only the outermost of each: a folder with everything in it, a key with all it holds.
     fn rest(&mut self, r: &Record, s: &Scan) {
@@ -677,7 +688,7 @@ impl<'a> Out<'a> {
                     else if low.contains(r"\currentversion\uninstall\") { (Thing::Key(k), Kind::Program, "Its entry in Windows' list of programs".into()) }
                     // Another program wrote itself in there since.
                     else {
-                        let Some((text, n)) = key_text(&k) else { continue };
+                        let Some((text, n)) = key_text(&k) else { self.unread_key(k, Kind::Settings, Proof::Own(String::new()), None); continue };
                         if matches!(self.whose(&text), Some(Err(_))) { continue; }
                         (Thing::Key(k), Kind::Settings, format!("A key in the registry with {}", many(n as u64, "value", "values")))
                     }
