@@ -322,7 +322,7 @@ impl Record {
                 ["end", n] => r.end = n.parse().ok()?,
                 ["traced", n] => r.traced = *n == "1",
                 ["lost", n] => r.lost = n.parse().ok()?,
-                ["auto", n] => r.auto = match *n { "1" => Auto::Seen, "2" => Auto::Later, _ => Auto::No },
+                ["auto", n] => r.auto = match *n { "1" => Auto::Seen, "2" => Auto::Later, "0" => Auto::No, _ => return None },
                 ["name", n] => r.name = unesc(n),
                 ["adds", f] => r.adds = unesc(f),
                 ["program", k] => r.keys.push(unesc(k)),
@@ -339,9 +339,10 @@ impl Record {
     pub fn save(&mut self) -> std::io::Result<()> {
         use std::io::Write;
         let dir = folder();
-        std::fs::create_dir_all(&dir)?;
+        let _guard = shimatsu_core::files::walk(&shimatsu_core::names::w(&dir.to_string_lossy()), true)
+            .map_err(|_| std::io::ErrorKind::PermissionDenied)?;
         let part = dir.join(format!("{}-{}.part", self.start, std::process::id()));
-        let mut f = std::fs::File::create(&part)?;
+        let mut f = std::fs::File::create_new(&part)?;
         let written = f.write_all(self.text().as_bytes()).and_then(|_| f.sync_all());
         drop(f);
         let wide = |p: &Path| { use std::os::windows::ffi::OsStrExt; p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>() };
@@ -378,19 +379,34 @@ impl Record {
     pub fn certain(&self) -> usize { self.entries.iter().filter(|e| e.new && e.sure == Sure::Certain).count() }
 }
 
+fn our_list(name: &str) -> bool {
+    let number = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    name.strip_suffix(".txt").and_then(|s| s.split_once('-')).is_some_and(|(a,b)| number(a) && number(b))
+}
+
+#[test]
+fn unrelated_text_and_bad_capture_modes_are_not_lists() {
+    assert!(our_list("1234-0.txt"));
+    for name in ["diary.txt", "3-.txt", "1-2.txt.txt", "../3-1.txt"] { assert!(!our_list(name)); }
+    assert!(Record::parse(&format!("{HEAD}\nauto\t99\n")).is_none());
+}
+
 /// Every list kept, newest first, each with what came later.
 pub fn all() -> Vec<Record> {
-    together(std::fs::read_dir(folder()).into_iter().flatten().flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
+    use std::os::windows::fs::MetadataExt;
+    let dir = folder();
+    let Ok(_guard) = shimatsu_core::files::walk(&shimatsu_core::names::w(&dir.to_string_lossy()), false) else { return vec![]; };
+    together(std::fs::read_dir(&dir).into_iter().flatten().flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(our_list))
         // Nothing this big was written by Shimatsu.
-        .filter(|e| e.metadata().is_ok_and(|m| m.len() < 64 << 20))
+        .filter(|e| e.metadata().is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0 && m.len() < 64 << 20))
         .filter_map(|e| { let t = std::fs::read_to_string(e.path()).ok()?; let mut r = Record::parse(&t)?; r.file = e.path(); Some(r) })
         .collect())
 }
 /// One list, with what came later. `None` if it can't be read.
 pub fn one(file: &Path) -> Option<Record> {
-    let r = Record::parse(&std::fs::read_to_string(file).ok()?)?;
-    Some(all().into_iter().find(|a| a.file == file).unwrap_or(Record { file: file.into(), ..r }))
+    if file.parent()? != folder() || !our_list(file.file_name()?.to_str()?) { return None; }
+    all().into_iter().find(|a| a.parts.iter().any(|p| p == file))
 }
 pub(crate) fn together(mut v: Vec<Record>) -> Vec<Record> {
     let name = |r: &Record| r.file.file_name().map_or_else(String::new, |n| n.to_string_lossy().to_lowercase());
