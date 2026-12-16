@@ -288,7 +288,8 @@ fn follow(t: &mut dyn Track, name: &str, quiet: bool, q: &AtomicBool, ask_rx: &m
             if stopped { continue; }
         }
         send(News::Stage(Stage::Running { name: name.into(), quiet, raised: t.raised(), secs }));
-        std::thread::sleep(Duration::from_millis(400));
+        // Catch short-lived children sooner. Keep the long wait and final settling interval.
+        std::thread::sleep(Duration::from_millis(if secs < 3 { 100 } else { 400 }));
     }
 }
 
