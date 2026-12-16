@@ -330,3 +330,20 @@ fn the_entry_first_and_the_files_after() {
 }
 #[path = "last_tests.rs"]
 mod last_tests;
+
+/// A Scoop package's leftovers: Scoop's own folders are never offered, what it keeps of the person's data stays theirs.
+#[test]
+fn package_tools_folders_are_never_leftovers() {
+    let d = room("scoop");
+    let root = d.0.join("scoop");
+    let (apps, persist, home) = (root.join(r"apps\night-ink"), root.join(r"persist\night-ink"), d.0.join("Night Ink"));
+    for p in [apps.join(r"current\night-ink.exe"), persist.join("settings.json"), home.join("night-ink.ini")] { put(&p); }
+    crate::packages::TEST_ROOTS.with(|t| *t.borrow_mut() = Some(vec![(format!("{}\\", root.to_string_lossy().to_lowercase()), crate::packages::Manager::Scoop)]));
+    let p = program("Night Ink", "N", Some(&home));
+    let r = noted("N", &[&home, &home.join("night-ink.ini"), &apps, &persist]);
+    assert!(ticked(&p, Some(&r), &apps).is_none(), "Scoop's own folder");
+    let s = ticked(&p, Some(&r), &persist).expect("its data is shown");
+    assert!(!s.0, "{}", s.1);
+    assert!(ticked(&p, Some(&r), &home).is_some_and(|s| s.0));
+    crate::packages::TEST_ROOTS.with(|t| *t.borrow_mut() = None);
+}

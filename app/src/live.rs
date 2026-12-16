@@ -513,7 +513,12 @@ impl Later {
 /// The fresh program for one the window shows, which may be from the kept list: removing goes only by a fresh look.
 /// Whether it protects this PC is asked again, of the whole look.
 fn fresh(p: &Program, all: &[Program], t: &World) -> Option<Program> {
-    if matches!(p.from, list::From::Managed(..)) { return None; }
+    // A package is read again from its tool's root, never taken from the list.
+    if let list::From::Managed(m, id) = &p.from {
+        let mut f = m.find(id)?;
+        f.guarded = t.protects(&f.keys, f.home.as_deref().unwrap_or_default());
+        return Some(f);
+    }
     let mut f = all.iter().find(|f| list::kept::same(f, p) && f.name == p.name)?.clone();
     f.guarded = t.protects(&f.keys, f.home.as_deref().unwrap_or_default());
     Some(f)
@@ -702,8 +707,21 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                         // so Windows asks once for all of them, not once for each. But not for a program that protects this PC:
                         // its own uninstaller opens by itself, and Windows asks about that one.
                         let everyone = if matches!(way, Way::Own { .. }) && !p.guarded { p.keys.iter().find(|k| show(&up(k)).starts_with(r"\REGISTRY\MACHINE\SOFTWARE\")).cloned() } else { None };
+                        let choco = matches!(way, Way::Managed(list::packages::Manager::Chocolatey, _));
+                        // What a Chocolatey package put into Windows' list of programs, as Chocolatey noted it: known before,
+                        // so its leftovers are recognised, and it has to be gone too before anything is looked for.
+                        let linked: Vec<(Program, Before)> = match &way {
+                            Way::Managed(list::packages::Manager::Chocolatey, id) => {
+                                let names = list::packages::chocolatey_entries(id);
+                                if names.is_empty() { vec![] } else {
+                                    list::all(world).into_iter().filter(|e| e.keys.iter().any(|k| show(k).rsplit('\\').next().is_some_and(|n| names.contains(&n.to_lowercase()))))
+                                        .map(|e| { let b = remove::before(&e, world); (e, b) }).collect()
+                                }
+                            }
+                            _ => vec![],
+                        };
                         let need = helper.as_ref().is_none_or(|h| !h.alive());
-                        if everyone.is_some() && need && declined.is_none() && remove::still_there(&p) {
+                        if (everyone.is_some() || choco) && need && declined.is_none() && remove::still_there(&p) {
                             send(News::Stage(Stage::Finding("Windows asks for administrator rights".into())));
                             match start_helper(true) { Ok(h) => helper = Some(h), Err(e) => declined = Some(e) }
                             send(News::Stage(Stage::Looking(name.clone())));
@@ -751,6 +769,49 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                                         if let Ok(Ask::Hang(false)) = ask_rx.recv_timeout(Duration::from_millis(1500)) { stop = true; }
                                     }
                                     if remove::still_there(&p) { Outcome::Still("Steam didn't remove it. Maybe you said no there.".into()) } else { Outcome::Gone }
+                                }
+                            }
+                            Way::Managed(m, id) => {
+                                // Its tool's word, and then a look: the package gone, and what it put into Windows' list gone too.
+                                let judge = |finished: Option<bool>, code: Option<u32>| {
+                                    let Some(stopped) = finished else {
+                                        st.store(true, Relaxed);
+                                        return Outcome::Not(format!("Lost track of {}. Check that it finished before looking for leftovers. The queue has stopped.", m.label()));
+                                    };
+                                    let left = linked.iter().find(|(e, _)| remove::still_there(e)).map(|(e, _)| e.name.clone());
+                                    if stopped { Outcome::Still(format!("You stopped {}, so the package may still be there.", m.label())) }
+                                    else if !remove::managed_ended(code) { Outcome::Still(format!("{} said it couldn't remove it{}.", m.label(), code.map_or(String::new(), |c| format!(" (code {c})")))) }
+                                    else if remove::still_there(&p) { Outcome::Still(format!("{} ended, but the package is still there.", m.label())) }
+                                    else if let Some(n) = left { Outcome::Still(format!("{} removed the package, but {n} is still in Windows' list of programs.", m.label())) }
+                                    else { Outcome::Gone }
+                                };
+                                match m {
+                                    // From this account, never through the helper.
+                                    list::packages::Manager::Scoop => match remove::start_scoop(id) {
+                                        run::Start::Ok(mut r) => {
+                                            r.own(&[]);
+                                            let stopped = follow(&mut r, &name, false, &q, &ask_rx, &send);
+                                            let code = r.code();
+                                            judge(stopped, code)
+                                        }
+                                        run::Start::Missing => Outcome::Not("Windows PowerShell is missing, so Scoop can't run.".into()),
+                                        run::Start::NeedsAdmin => Outcome::Not("Scoop asked for administrator rights. Shimatsu removes only Scoop packages of your own account.".into()),
+                                        run::Start::Failed(e) => Outcome::Not(e),
+                                    },
+                                    list::packages::Manager::Chocolatey => match (helper.as_mut(), &declined) {
+                                        (Some(h), _) if h.alive() => match h.choco(id) {
+                                            Ok(rid) => {
+                                                let mut t = There { h, id: rid, last: (true, None, vec![]) };
+                                                let stopped = follow(&mut t, &name, false, &q, &ask_rx, &send);
+                                                let code = t.code();
+                                                t.h.done(rid);
+                                                judge(stopped, code)
+                                            }
+                                            Err(e) => Outcome::Not(e),
+                                        },
+                                        (_, Some(e)) => Outcome::Not(e.clone()),
+                                        _ => Outcome::Not("The administrator helper isn't running any more.".into()),
+                                    },
                                 }
                             }
                             Way::Own { line, quiet, .. } => {
@@ -803,7 +864,11 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                             send(News::Stage(Stage::Finding(name.clone())));
                             // As it is now: what was one of this PC's protectors until a moment ago may have leftovers, too.
                             match World::here() {
-                                Ok(t) => remove::leftovers(&p, &b, &t),
+                                Ok(t) => {
+                                    let mut f = remove::leftovers(&p, &b, &t);
+                                    for (e, eb) in &linked { for x in remove::leftovers(e, eb, &t) { if !f.iter().any(|y| y.thing == x.thing) { f.push(x); } } }
+                                    f
+                                }
                                 Err(_) => {
                                     st.store(true, Relaxed);
                                     done.push(Done { program: p.clone(), outcome: Outcome::Not("The list of protected files could not be refreshed. No leftovers were selected.".into()), found: vec![] });

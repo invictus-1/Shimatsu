@@ -55,7 +55,7 @@ fn not_sure_inside_a_certain_folder_is_not_made_certain() {
     let t = world();
     let tell = |l: &Record| {
         let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect();
-        Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(l), idx, several: false }.since(&Thing::Path(n(&top))).unwrap()
+        Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(l), idx, several: false, tools: vec![] }.since(&Thing::Path(n(&top))).unwrap()
     };
     let not_noted = tell(&rec(Auto::Seen, "Lantern", sure.clone()));
     assert_eq!(not_noted.2, 2, "{not_noted:?}");
@@ -73,7 +73,7 @@ fn not_sure_inside_a_certain_key_counts_as_come_since() {
     l.entries.extend(values.iter().map(|v| Entry { what: W::Value, path: format!("{}|{}", show(&k), show(&v.name)), new: true, sure: Sure::Probably, why: String::new(), mark: 0 }));
     let (me, t) = (who("Lantern", "Lantern", None), world());
     let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect();
-    let o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(&l), idx, several: false };
+    let o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(&l), idx, several: false, tools: vec![] };
     assert!(o.came(&k, 0).is_some_and(|n| n > 0));
 }
 /// "Python 3.12" and "Python 3.13": both are called "python", and both use the folder that the first one made.
@@ -109,7 +109,7 @@ fn words_claim_no_more_than_is_known() {
     let r = Room::new("words");
     let f = r.put("a.dll", "x");
     let (me, t) = (who("Lantern", "Lantern", None), world());
-    let say = |l: &Record| { let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect(); Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(l), idx, several: false }.since(&Thing::Path(n(&f))).unwrap().1 };
+    let say = |l: &Record| { let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect(); Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(l), idx, several: false, tools: vec![] }.since(&Thing::Path(n(&f))).unwrap().1 };
     let mut bad = vec![];
     // Nobody watched, so nobody knows that others were busy, or that its setup was running.
     for a in [Auto::Seen, Auto::Later] { let s = say(&rec(a, "Lantern", vec![e(&f, Sure::Probably)])); if s.contains("were busy") { bad.push(format!("{a:?}: {s}")); } }
@@ -135,7 +135,7 @@ fn nothing_in_documents_is_said_to_come_with_it_without_proof() {
     for (a, sure, proof) in [(Auto::Seen, Sure::Probably, Proof::Name), (Auto::No, Sure::Probably, Proof::Name)] {
         let l = rec(a, "Lantern", vec![Entry { what: W::Dir, path: d.to_string_lossy().into_owned(), new: true, sure, why: String::new(), mark: 0 }]);
         let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect();
-        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(&l), idx, several: false };
+        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(&l), idx, several: false, tools: vec![] };
         o.add(Thing::Path(n(d)), Kind::Settings, proof, "A folder".into(), (0, 0), None);
         assert!(o.v[0].says.contains("among your own files") && !o.v[0].says.contains("came with the program"), "{}", o.v[0].says);
     }
@@ -151,7 +151,7 @@ fn labels_are_not_proof_for_documents() {
 fn a_picture_or_unknown_file_in_the_home_is_not_automatic() {
     let (me, t) = (who("Lantern", "Lantern", None), world());
     for name in ["portrait.png", "only-copy.dat", "novel.md", "sheets.csv", "diary.txt", "budget.xlsx"] {
-        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false };
+        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false, tools: vec![] };
         let mut l = Look { files: 2, ..Look::default() };
         l.count[Cat::Program as usize] = 1;
         l.count[look::cat(name, false) as usize] += 1;
@@ -165,7 +165,7 @@ fn a_second_owner_in_a_different_value_matters_even_with_a_short_home() {
     let me = who("Lantern", "Lantern", Some(Path::new(r"Q:\TOOLS\LANTERN")));
     let others = [who("Kite", "Kite", Some(Path::new(r"Q:\KITE")))];
     let t = world();
-    let o = Out { who: &me, others: &others, t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false };
+    let o = Out { who: &me, others: &others, t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false, tools: vec![] };
     assert!(!o.ours(r"Q:\TOOLS\LANTERN\A.EXE|Q:\KITE\B.EXE|"));
     assert!(o.ours(r"Q:\TOOLS\LANTERN\A.EXE|Q:\TOOLS\LANTERN\B.EXE|"));
 }
@@ -175,7 +175,7 @@ fn a_second_owner_in_a_different_value_matters_even_with_a_short_home() {
 fn nothing_of_yours_is_only_said_when_every_file_is_known() {
     let (me, t) = (who("Lantern", "Lantern", None), world());
     for (other, said) in [(0, true), (2, false)] {
-        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false };
+        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false, tools: vec![] };
         let l = Look { files: 1 + other, count: [0, 1, 0, 0, 0, other], ..Look::default() };
         o.folder(n(Path::new(r"Q:\Users\Mika\Documents\Lantern")), Spot::Personal, "Documents", Proof::Points, &l, None);
         let f = o.v.iter().find(|f| f.says.contains("It holds")).unwrap();

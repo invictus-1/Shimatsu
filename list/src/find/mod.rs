@@ -120,6 +120,8 @@ struct Out<'a> {
     idx: HashMap<String, usize>,
     /// Its setup also brought another program that's still installed, so the list says little about which one a thing is of.
     several: bool,
+    /// Scoop's and Chocolatey's roots: what is in them is the tool's, or kept by Scoop for the person.
+    tools: Vec<(String, crate::packages::Manager)>,
 }
 
 /// The day of a moment counted in seconds since 1970.
@@ -251,6 +253,15 @@ impl<'a> Out<'a> {
 
     /// One thing. `what` says what it is, the proof how we know it's the program's.
     fn add(&mut self, thing: Thing, kind: Kind, proof: Proof, what: String, size: (u64, u64), rival: Option<&Who>) {
+        // A package tool's own folders are never a leftover. What Scoop keeps for a program between versions may be yours.
+        let kind = match &thing {
+            Thing::Path(p) => match crate::packages::area(&show(p), &self.tools) {
+                Some(crate::packages::Area::Tool) => return,
+                Some(crate::packages::Area::Persist) => Kind::Yours,
+                None => kind,
+            },
+            _ => kind,
+        };
         // The same thing spelled in other capitals is still the same thing.
         // 32-bit programs' parts have two names; they're one thing.
         let one = |k: &[u16]| w(&show(&up(k)).replacen(r"\SOFTWARE\WOW6432NODE\CLASSES\", r"\SOFTWARE\CLASSES\WOW6432NODE\", 1));
@@ -454,7 +465,7 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
     let several = rec.is_some_and(|r| r.keys.iter().any(|k| others.iter().any(|o| o.keys.iter().any(|x| show(x).eq_ignore_ascii_case(k)))));
     // Another program that lives in the same folder: what points there is as much its.
     let twin = others.iter().find(|x| x.homes.iter().any(|h| who.homes.contains(h)));
-    let mut o = Out { who, others, t, v: vec![], seen: HashSet::new(), rec, idx, several };
+    let mut o = Out { who, others, t, v: vec![], seen: HashSet::new(), rec, idx, several, tools: crate::packages::areas() };
     let name = who.name.clone();
     // Its own folders.
     for h in &who.homes {

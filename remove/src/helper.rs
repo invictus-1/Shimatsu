@@ -201,6 +201,15 @@ impl Helper {
         }
         Err("The helper didn't answer.".into())
     }
+    /// Has Chocolatey remove this package: the helper checks the package and Chocolatey's program itself, and passes
+    /// on only the package's name. Returns a number to follow it by.
+    pub fn choco(&mut self, id: &str) -> Result<u32, String> {
+        for l in self.ask(&format!("CHOCO\t{}", hs(id)))? {
+            let f: Vec<&str> = l.split('\t').collect();
+            match f.as_slice() { ["RUN", id] => return id.parse().map_err(|_| "bad answer".into()), ["NO", why] => return Err(uhs(why).unwrap_or_default()), _ => {} }
+        }
+        Err("The helper didn't answer.".into())
+    }
     /// Is it still running; how it ended; and what of it still runs.
     pub fn state(&mut self, id: u32) -> Result<(bool, Option<u32>, Vec<String>), String> {
         for l in self.ask(&format!("STATE\t{id}"))? {
@@ -512,6 +521,22 @@ pub fn serve_for(parent: u32, token: &str, erase: &str) -> i32 {
                         }
                     })();
                     match r { Ok(r) => { runs.insert(next, r); pipe.send(&format!("RUN\t{next}")); next += 1; } Err(e) if e == ASK => { pipe.send("ASK"); } Err(e) => { pipe.send(&format!("NO\t{}", hs(&e))); } }
+                }
+                ["CHOCO", id] => {
+                    let r = (|| -> Result<crate::run::Running, String> {
+                        // The name again, and the package read again from Chocolatey's root: nothing the window says is taken as it is.
+                        let id = uhs(id).ok_or("bad name")?;
+                        if shimatsu_list::packages::Manager::Chocolatey.find(&id).is_none() { return Err("It isn't a Chocolatey package any more.".into()); }
+                        let choco = crate::choco()?;
+                        // No --force, and what it depends on stays.
+                        match crate::run::start_file(&choco, &format!("uninstall {id} -y --no-progress --limit-output")) {
+                            crate::run::Start::Ok(mut r) => { r.own(&[]); Ok(r) }
+                            crate::run::Start::Missing => Err("Chocolatey's program is missing.".into()),
+                            crate::run::Start::NeedsAdmin => Err("It needs administrator rights.".into()),
+                            crate::run::Start::Failed(e) => Err(e),
+                        }
+                    })();
+                    match r { Ok(r) => { runs.insert(next, r); pipe.send(&format!("RUN\t{next}")); next += 1; } Err(e) => { pipe.send(&format!("NO\t{}", hs(&e))); } }
                 }
                 ["STATE", id] => {
                     if let Some(r) = id.parse().ok().and_then(|id: u32| runs.get_mut(&id)) {

@@ -221,7 +221,7 @@ pub fn find(all: &[Program], s: &Scan, t: &World, recs: &[watch::Record], quiet_
     // 3. Old folders without a program in them, called like nothing that's installed.
     let today = crate::classic::day(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64 / 100) + 116_444_736_000_000_000);
     let nobody = Who { id: w("old folders"), name: "Folders no program is called like".into(), gone: true, ..Default::default() };
-    let mut o = Out { who: &nobody, others: &others, t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false };
+    let mut o = Out { who: &nobody, others: &others, t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false, tools: crate::packages::areas() };
     let names: HashSet<&str> = others.iter().flat_map(|x| x.names.iter()).map(|n| n.as_str()).collect();
     let makers: HashSet<&str> = others.iter().flat_map(|x| x.makers.iter()).map(|n| n.as_str()).collect();
     let claimed = |n: &str| names.contains(who::product(n).as_str()) || names.contains(who::norm(n).as_str()) || makers.contains(who::maker(n).as_str());

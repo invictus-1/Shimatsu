@@ -30,6 +30,9 @@ pub enum Way {
     Forced(String),
     /// We won't, with the reason: a program that protects this PC is only ever removed by its own uninstaller.
     Refused(String),
+    /// Its package tool removes it, given nothing but the package's name: Scoop from this account, Chocolatey
+    /// through the administrator helper.
+    Managed(list::packages::Manager, String),
 }
 
 /// What kind of uninstaller this is: from its entry, or from the file itself.
@@ -51,7 +54,8 @@ pub fn way(p: &Program, quiet: bool) -> Way {
     match &p.from {
         From::Store(full, _) => return Way::Store(full.clone()),
         From::Steam(id) => return Way::Steam(id.clone()),
-        From::Managed(m, _) => return Way::Refused(format!("Manage this package in {}.", m.label())),
+        From::Managed(_, _) if p.guarded => return Way::Refused(format!("It protects this PC, so only {} should remove it, as you do there.", p.maker)),
+        From::Managed(m, id) => return Way::Managed(*m, id.clone()),
         _ => {}
     }
     if p.broken != Broken::None {
@@ -95,7 +99,10 @@ pub fn before(p: &Program, t: &World) -> Before {
     Before { who, settings, rec }
 }
 /// Every other program, to tell its things apart.
-fn others(p: &Program, t: &World) -> Vec<Who> { list::all(t).iter().filter(|o| (o.keys != p.keys || o.from != p.from) && !o.helps(p)).map(Who::light).collect() }
+/// Scoop's and Chocolatey's packages count too: their folders are theirs, whatever names them.
+fn others(p: &Program, t: &World) -> Vec<Who> {
+    list::all(t).iter().chain(&list::packages::installed()).filter(|o| (o.keys != p.keys || o.from != p.from) && !o.helps(p)).map(Who::light).collect()
+}
 
 /// Saves its settings into the box, so undo can give them back after its own uninstaller deleted them. Returns the job.
 pub fn save(v: &mut Vault, p: &Program, b: &Before, now: u64) -> Res<Option<String>> {
@@ -120,6 +127,7 @@ pub fn by_rule(why: &str) -> bool {
 pub fn still_there(p: &Program) -> bool {
     match &p.from {
         From::Store(full, _) => list::store::list().iter().any(|o| matches!(&o.from, From::Store(f, _) if f == full)),
+        From::Managed(m, id) => m.find(id).is_some(),
         _ => p.keys.iter().any(|k| Key::open(None, k, READ, false).is_ok()),
     }
 }
@@ -179,6 +187,69 @@ pub fn remove_store(full: &str) -> Result<(), String> {
     let m = PackageManager::new().map_err(|e| e.message().to_string())?;
     let r = m.RemovePackageAsync(&HSTRING::from(full)).and_then(|op| op.join()).map_err(|e| e.message().to_string())?;
     match r.ExtendedErrorCode() { Ok(c) if c.is_err() => Err(r.ErrorText().map(|t| t.to_string()).unwrap_or_else(|_| c.message().to_string())), _ => Ok(()) }
+}
+
+/// Scoop's own uninstall for this package, from this account and never with more rights, followed like any
+/// uninstaller. The package is read again first, and only its name goes to Scoop.
+pub fn start_scoop(id: &str) -> run::Start {
+    use list::packages::Manager;
+    if Manager::Scoop.find(id).is_none() { return run::Start::Failed("It isn't a Scoop package any more.".into()); }
+    let Some(script) = list::packages::scoop_script() else { return run::Start::Failed("Scoop's own script wasn't found where Scoop keeps it.".into()) };
+    let ps = format!(r"{}\System32\WindowsPowerShell\v1.0\powershell.exe", windows());
+    run::start_file(&ps, &format!("-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" uninstall {id}", script.display()))
+}
+/// How a package tool's run ended: these mean it did what it was asked (1605: it wasn't there; 3010, 1641: a restart
+/// finishes it). Anything else, and the package counts as still there.
+pub fn managed_ended(code: Option<u32>) -> bool { matches!(code, Some(0 | 1605 | 3010 | 1641)) }
+
+/// Chocolatey's own program, for the helper: in its root as Windows' environment for everyone says, not linked,
+/// changeable only by administrators, and signed by Chocolatey Software.
+pub fn choco() -> Result<String, String> {
+    use list::packages::Manager;
+    for (_, root, _) in list::packages::roots().into_iter().filter(|r| r.0 == Manager::Chocolatey && r.2) {
+        let f = root.join("choco.exe");
+        if !shimatsu_core::files::only_admins(&w(&f.to_string_lossy())).unwrap_or(false) { continue; }
+        return match signer(&f.to_string_lossy()) {
+            Some(s) if s.starts_with("Chocolatey Software") => Ok(f.to_string_lossy().into()),
+            _ => Err("Chocolatey's program isn't signed by Chocolatey Software, so Shimatsu won't start it.".into()),
+        };
+    }
+    Err("Chocolatey's own program wasn't found where only administrators can change it.".into())
+}
+/// Who signed this file, as Windows checks it, without going online. None if it isn't validly signed in the file itself.
+pub fn signer(file: &str) -> Option<String> {
+    use std::{ffi::c_void, ptr::null_mut};
+    use windows_sys::Win32::Security::{Cryptography::{CertGetNameStringW, CERT_NAME_SIMPLE_DISPLAY_TYPE}, WinTrust::*};
+    let path: Vec<u16> = file.encode_utf16().chain([0]).collect();
+    unsafe {
+        let mut fi: WINTRUST_FILE_INFO = std::mem::zeroed();
+        fi.cbStruct = size_of::<WINTRUST_FILE_INFO>() as u32;
+        fi.pcwszFilePath = path.as_ptr();
+        let mut d: WINTRUST_DATA = std::mem::zeroed();
+        d.cbStruct = size_of::<WINTRUST_DATA>() as u32;
+        d.dwUIChoice = WTD_UI_NONE;
+        d.fdwRevocationChecks = WTD_REVOKE_NONE;
+        d.dwUnionChoice = WTD_CHOICE_FILE;
+        d.Anonymous.pFile = &mut fi;
+        d.dwStateAction = WTD_STATEACTION_VERIFY;
+        d.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+        let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+        let ok = WinVerifyTrust(null_mut(), &mut action, &mut d as *mut _ as *mut c_void) == 0;
+        let mut name = None;
+        if ok {
+            let data = WTHelperProvDataFromStateData(d.hWVTStateData);
+            let s = if data.is_null() { null_mut() } else { WTHelperGetProvSignerFromChain(data, 0, 0, 0) };
+            if !s.is_null() && (*s).csCertChain > 0 && !(*s).pasCertChain.is_null() {
+                let cert = (*(*s).pasCertChain).pCert;
+                let mut b = [0u16; 256];
+                let n = CertGetNameStringW(cert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, null_mut(), b.as_mut_ptr(), 256) as usize;
+                if n > 1 { name = Some(String::from_utf16_lossy(&b[..n - 1])); }
+            }
+        }
+        d.dwStateAction = WTD_STATEACTION_CLOSE;
+        WinVerifyTrust(null_mut(), &mut action, &mut d as *mut _ as *mut c_void);
+        name
+    }
 }
 
 /// Opens Steam's own question for this game. Steam decides, and we look afterwards.
@@ -251,5 +322,23 @@ mod tests {
         for l in [format!("\"{own}\" /x"), format!("rundll32.exe \"{own}\",Now"), "cmd /c del x".into(), format!("{win}\\System32\\cmd.exe /c x"), "powershell -File x.ps1".into(), format!("msiexec /i C:\\x\\a.msi {g}"), format!("msiexec /x {g} TRANSFORMS=C:\\x.mst"), "\\\\server\\x\\u.exe".into(), "C:\\No Such\\u.exe".into(), String::new()] {
             assert_eq!(exact(&l), None, "{l}");
         }
+    }
+    /// A package goes through its own tool, by its name alone, unless it protects this PC.
+    #[test]
+    fn a_package_goes_through_its_tool() {
+        use list::packages::Manager;
+        let mut p = Program { from: From::Managed(Manager::Chocolatey, "night-ink".into()), name: "night-ink".into(), maker: "Chocolatey".into(), keys: vec![], home: None, told: true, only_me: false, icon: String::new(), version: String::new(), day: None, about: false, used: None, outside: None, unplugged: false, claims: None, remove: "C:\\x\\u.exe".into(), quiet: String::new(), broken: Broken::None, hidden: None, role: list::Role::Own, guarded: false };
+        assert_eq!(way(&p, true), Way::Managed(Manager::Chocolatey, "night-ink".into()));
+        assert!(!still_there(&p), "no made-up package is in a real root");
+        p.guarded = true;
+        assert!(matches!(way(&p, true), Way::Refused(_)));
+    }
+    /// An unsigned file has no signer; a signed one names its maker.
+    #[test]
+    fn signers_are_read_from_the_file() {
+        assert_eq!(signer(&std::env::current_exe().unwrap().display().to_string()), None);
+        let pwsh = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        if std::path::Path::new(pwsh).exists() { assert_eq!(signer(pwsh).as_deref(), Some("Microsoft Corporation")); }
+        assert!(managed_ended(Some(0)) && managed_ended(Some(3010)) && !managed_ended(Some(1)) && !managed_ended(None));
     }
 }

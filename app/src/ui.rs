@@ -1739,8 +1739,10 @@ impl App {
         y += self.p(48.0) + gap;
         let k = kinds(t);
         let (icon, c, say) = match p.tag {
-            Tag::Shared if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| matches!(p.from, shimatsu_list::From::Managed(..))) =>
-                (ic::LOCK, t.muted, format!("Managed by {}. Use that tool to change it.", p.maker)),
+            Tag::None if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| matches!(p.from, shimatsu_list::From::Managed(shimatsu_list::packages::Manager::Chocolatey, _))) =>
+                (ic::CHECK, t.ok, "A Chocolatey package, so Chocolatey removes it. Windows asks for administrator rights first. What it needs stays.".to_string()),
+            Tag::None if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| matches!(p.from, shimatsu_list::From::Managed(..))) =>
+                (ic::CHECK, t.ok, "A Scoop package, so Scoop removes it, for your account. What Scoop keeps of your data stays, unticked.".to_string()),
             Tag::Shared => (ic::LOCK, t.muted, "Other programs need it, so it can't be ticked.".to_string()),
             Tag::Broken if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| p.guarded) => (ic::WARN, t.warn, "Its own uninstaller is missing. It protects this PC, so only its maker's removal tool should remove it.".to_string()),
             Tag::Broken => (ic::WARN, t.warn, "Its own uninstaller is missing. Shimatsu can remove it by force, backed up first.".to_string()),
