@@ -512,9 +512,18 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
         let rival = others.iter().find(|x| x.named(n) && (m.is_empty() || x.maker_named(m)));
         if Key::open(None, k, READ, false).is_err() { continue; }
         let Some((text, values)) = key_text(k) else { o.unread_key(k.clone(), Kind::Settings, if maker { Proof::Hints { maker, day: false } } else { Proof::Name }, rival); continue };
-        if matches!(o.whose(&text), Some(Err(_))) { continue; }
+        // Its values also name another program that is still installed: shown, so the person knows, but never ticked,
+        // whatever else says it's this one's (Chris, 2026-12-16; 1.2.0 showed it the same way).
+        let mixed = match o.whose(&text) { Some(Err(x)) => Some(x.name.clone()), _ => None };
         let proof = if who.depth(&text) > 0 { Proof::Points } else if maker { Proof::Hints { maker, day: false } } else { Proof::Name };
-        o.add(Thing::Key(k.clone()), Kind::Settings, proof, format!("A key in the registry with {}", many(values as u64, "value", "values")), (0, 0), rival);
+        let what = format!("A key in the registry with {}", many(values as u64, "value", "values"));
+        let before = o.v.len();
+        o.add(Thing::Key(k.clone()), Kind::Settings, proof, what.clone(), (0, 0), rival);
+        if let (Some(x), Some(f)) = (mixed, o.v.get_mut(before)) {
+            f.group = Group::Shared;
+            f.ticked = false;
+            f.says = format!("{}. {what}. It also names files of {x}, which is still installed, so it can't be ticked.", Kind::Settings.words());
+        }
     }
     // Entries elsewhere in the registry that name its files.
     let mut progids = HashSet::new();

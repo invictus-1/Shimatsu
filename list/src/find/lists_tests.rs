@@ -182,3 +182,31 @@ fn nothing_of_yours_is_only_said_when_every_file_is_known() {
         assert_eq!(f.says.contains("yours, ") || f.says.contains("and nothing "), said, "{}", f.says);
     }
 }
+
+#[test]
+fn a_key_that_also_names_another_program_is_shown_shared_and_never_ticked() {
+    use shimatsu_core::reg::{self, Key, Rights};
+    let user = Rights { admin: false };
+    let root = w(&format!(r"\REGISTRY\USER\{}\Software\Shimatsu made-up {}", reg::my_sid(), std::process::id()));
+    let (me, others, t) = (who("Lantern", "Lantern", Some(Path::new(r"Q:\TOOLS\LANTERN"))), [who("Kite", "Kite", Some(Path::new(r"Q:\KITE")))], World::usual("Q:", "Mika", &reg::my_sid()));
+    let put = |name: &str, values: &[&str]| {
+        let k = join(&root, &w(name));
+        let (key, _) = Key::create(None, &k, &[], 0, user).unwrap();
+        for (i, v) in values.iter().enumerate() { let d: Vec<u8> = w(v).iter().chain([&0]).flat_map(|c| c.to_le_bytes()).collect(); key.set(&w(&format!("v{i}")), 1, &d).unwrap(); }
+        k
+    };
+    Key::create(None, &root, &[], 0, user).unwrap();
+    let mixed = put("Lantern", &[r"Q:\TOOLS\LANTERN\A.EXE", r"Q:\KITE\B.EXE"]);
+    let s = Scan { keys: vec![(mixed.clone(), "Lantern".into(), String::new())], ..Scan::default() };
+    let v = find(&me, &others, &s, &t);
+    let own = join(&root, &w("Own"));
+    let own_key = put("Own", &[r"Q:\TOOLS\LANTERN\A.EXE"]);
+    let v2 = find(&me, &others, &Scan { keys: vec![(own_key, "Lantern".into(), String::new())], ..Scan::default() }, &t);
+    for k in [&mixed, &own] { Key::open(None, k, user, true).unwrap().delete().unwrap(); }
+    Key::open(None, &root, user, true).unwrap().delete().unwrap();
+    let f = v.iter().find(|f| matches!(&f.thing, Thing::Key(k) if *k == mixed)).expect("the mixed key is shown");
+    assert_eq!((f.group, f.ticked), (Group::Shared, false), "{}", f.says);
+    assert!(f.says.contains("Kite"), "{}", f.says);
+    // A key that names only this program's files stays certain.
+    assert!(v2.iter().any(|f| matches!(&f.thing, Thing::Key(k) if *k == own) && f.group == Group::Certain && f.ticked), "{v2:?}");
+}
