@@ -53,6 +53,9 @@ fn versions_compare_as_numbers() {
     assert_eq!(parse("1.2.0-beta"), (1, 2, 0));
     assert_eq!(parse("nonsense"), (0, 0, 0));
     assert!(newer_setup("Shimatsu-Setup-99.0.0.exe"));
+    for n in ["99.extra", "99.0.0.1", r"99.0.0-\part", "99.0.0:other", "99.0.0/other"] {
+        assert!(!newer_setup(&format!("Shimatsu-Setup-{n}.exe")));
+    }
     for n in ["Shimatsu-Setup-1.0.0.exe", &format!("Shimatsu-Setup-{}.exe", crate::setup::VERSION), "Shimatsu-Portable-99.0.0.exe", "Gazou-Setup-99.0.0.exe", "Shimatsu-Setup-99.0.0.exe.sig"] { assert!(!newer_setup(n), "{n}"); }
 }
 /// The real Shimatsu 1.0.0 setup and its signature by the suite's key, if they lie in `dist`: it is accepted as signed,

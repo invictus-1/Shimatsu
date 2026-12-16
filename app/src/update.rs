@@ -179,7 +179,10 @@ pub fn signed(data: &[u8], sig: &[u8]) -> Option<String> {
 }
 /// A setup of Shimatsu, newer than this one: an older one, or another file the key signed, is refused, too.
 pub fn newer_setup(name: &str) -> bool {
-    name.strip_prefix("Shimatsu-Setup-").and_then(|v| v.strip_suffix(".exe")).is_some_and(|v| parse(v) > parse(crate::setup::VERSION))
+    name.strip_prefix("Shimatsu-Setup-").and_then(|v| v.strip_suffix(".exe")).is_some_and(|v| {
+        v.split('.').count() == 3 && v.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u64>().is_ok())
+            && parse(v) > parse(crate::setup::VERSION)
+    })
 }
 
 // ---- talking to GitHub ----
