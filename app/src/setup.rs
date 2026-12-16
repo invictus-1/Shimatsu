@@ -588,7 +588,7 @@ impl Setup {
         self.go(if code == Some(DONE) { Screen::Done } else { Screen::Failed });
         let list = code != Some(DONE) || self.mode != Mode::Remove || forget_problems();
         let person = self.person.take();
-        if code == Some(DONE) && self.mode == Mode::Remove && !person.map_or_else(|| !self.data || forget(), |p| p.wait() == Some(DONE) || !self.data) { self.said = "Shimatsu is gone, but not all of your own box could be emptied. It's in %LOCALAPPDATA%\\Shimatsu.".into(); }
+        if code == Some(DONE) && self.mode == Mode::Remove && !person.map_or_else(|| !self.data || forget(), |p| p.wait() == Some(DONE) || !self.data) { self.said = "Shimatsu is gone. Settings, lists or items that could not be cleared remain in %LOCALAPPDATA%\\Shimatsu.".into(); }
         else if !list { self.said = "Shimatsu is gone, but another program is using its list of problems, so that's still there. You can delete it yourself: %LOCALAPPDATA%\\Shimatsu\\Problems.".into(); }
     }
     /// Comes in from the right, the `n`th a little after the one before: how far it still has to go.
@@ -707,7 +707,7 @@ impl Setup {
             (Screen::Ask, Mode::Remove) => {
                 y += self.a.para(x + say, y, w, "The program, its shortcuts and its entries in the right-click menu go. Windows asks for an administrator's OK.", F::Say, t.ink, 1.5) + gap;
                 let d = self.slide(2);
-                self.choice(x + d, y, w, 2, "Also empty the box and forget my settings", "This deletes for good all that's in the box, also what others at this PC removed, and the lists of what programs brought. Leave it off and all that stays: install Shimatsu again and you can still undo.", DATA);
+                self.choice(x + d, y, w, 2, "Also empty the box", "This permanently empties the box, including items others removed on this PC. Settings and watched lists stay. Leave this off to keep Undo available if you install Shimatsu again.", DATA);
             }
             (Screen::Work, m) => {
                 let steps = if m == Mode::Install { ["Copy the program", "Make the shortcuts", "Add to the right-click menu", "Add to Installed apps"] } else { [if self.data { "Empty the box" } else { "Close Shimatsu" }, "Take away shortcuts and menu entries", "Remove the program", "Take it out of Installed apps"] };
@@ -745,7 +745,7 @@ impl Setup {
             }
             (Screen::Done, Mode::Install) => { self.a.para(x + say, y, w, "You find it in the Start menu. To remove it later, use Windows' Installed apps or Shimatsu's own list.", F::Say, t.ink, 1.5); }
             (Screen::Done, Mode::Remove) => {
-                let s = if !self.said.is_empty() { self.said.clone() } else if self.data { "The box is empty and your settings are gone too. Windows clears away one last file at the next restart.".into() } else { "Your settings and the box are still there, in case you install it again. Windows clears away one last file at the next restart.".into() };
+                let s = if !self.said.is_empty() { self.said.clone() } else if self.data { "The box is empty. Settings and watched lists are kept. Windows clears away one last file at the next restart.".into() } else { "Your settings and the box are still there, in case you install it again. Windows clears away one last file at the next restart.".into() };
                 self.a.para(x + say, y, w, &s, F::Say, t.ink, 1.5);
             }
             (Screen::Failed, _) => { let s = self.said.clone(); self.a.para(x + say, y, w, &s, F::Say, t.ink, 1.5); }
