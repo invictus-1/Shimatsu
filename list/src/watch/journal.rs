@@ -67,17 +67,13 @@ impl Log {
     pub fn read(&mut self, now: u64) -> f64 {
         let mut part = 0f64;
         for d in &mut self.drives {
-            let Some(h) = open(d.letter) else { d.whole = u64::MAX; continue };
-            let Some(a) = about(&h) else { d.whole = u64::MAX; continue };
-            let first = a.first.max(a.lowest);
-            if a.id != d.id { d.live.clear(); }
-            if d.whole == u64::MAX { d.whole = now; }
-            // Switched off and on again, or forgotten faster than it was read.
-            if a.id != d.id || d.at < first || d.at > a.next { (d.id, d.at, d.whole) = (a.id, first, now); part = 1.0; }
+            let Some(h) = open(d.letter) else { d.gap(); part = 1.0; continue };
+            let Some(a) = about(&h) else { d.gap(); part = 1.0; continue };
+            if d.resume(a, now) { part = 1.0; }
             else { part = part.max((a.next - d.at) as f64 / a.size.max(1) as f64); }
-            match d.read(&h) { Ok(n) => self.changes += n, Err(()) => { (d.at, d.whole) = (-1, now); part = 1.0; } }
+            match d.read(&h) { Ok(n) => self.changes = self.changes.saturating_add(n), Err(()) => { d.gap(); part = 1.0; } }
             // Never more than this in memory: the older half goes.
-            if d.live.len() > MOST { let mut t: Vec<u64> = d.live.values().map(|f| f.when).collect(); let n = t.len() / 2; let half = *t.select_nth_unstable(n).1; d.live.retain(|_, f| f.when > half); d.live.shrink_to_fit(); d.whole = d.whole.max(half + 1); }
+            if d.live.len() > MOST { let mut t: Vec<u64> = d.live.values().map(|f| f.when).collect(); let n = t.len() / 2; let half = *t.select_nth_unstable(n).1; d.live.retain(|_, f| f.when > half); d.live.shrink_to_fit(); d.whole = d.whole.max(half.saturating_add(1)); }
         }
         part
     }
@@ -87,7 +83,7 @@ impl Log {
     pub fn made(&self, since: u64) -> (Vec<Made>, usize) {
         let (mut out, mut lost) = (vec![], 0);
         for d in &self.drives {
-            let Some(h) = open(d.letter) else { lost += d.live.len(); continue };
+            let Some(h) = open(d.letter).filter(|h| about(h).is_some_and(|a| a.id == d.id && d.at >= a.lowest.max(a.first) && d.at <= a.next)) else { lost += d.live.len(); continue };
             for (id, f) in d.live.iter().filter(|(_, f)| f.when >= since) {
                 match place(&h, *id) { Some(path) => out.push(Made { path, folder: f.folder, when: f.when, moved: !f.made }), None => lost += 1 }
             }
@@ -107,8 +103,10 @@ impl Log {
         let mut l = Log::default();
         for line in t.lines() {
             match line.split(' ').collect::<Vec<_>>()[..] {
-                ["drive", c, id, at, whole] => if let (Some(letter), Ok(id), Ok(at), Ok(whole)) = (c.chars().next(), id.parse(), at.parse(), whole.parse()) { l.drives.push(Drive { letter, id, at, whole, live: HashMap::new() }); },
-                [id, when, how] => if let (Some(d), Ok(id), Ok(when), Ok(how)) = (l.drives.last_mut(), u64::from_str_radix(id, 16), u64::from_str_radix(when, 16), how.parse::<u8>()) { d.live.insert(id, File { when, folder: how & 1 != 0, made: how & 2 != 0 }); },
+                ["drive", c, id, at, whole] => if let (Some(letter), Ok(id), Ok(at), Ok(whole)) = (c.chars().next(), id.parse(), at.parse(), whole.parse()) { if c.len() != 1 || !letter.is_ascii_uppercase() || l.drives.iter().any(|d| d.letter == letter) { return Log::default(); }
+                    l.drives.push(Drive { letter, id, at, whole, live: HashMap::new() }); },
+                [id, when, how] => if let (Some(d), Ok(id), Ok(when), Ok(how)) = (l.drives.last_mut(), u64::from_str_radix(id, 16), u64::from_str_radix(when, 16), how.parse::<u8>()) { if how > 3 || d.live.len() >= MOST { return Log::default(); }
+                    d.live.insert(id, File { when, folder: how & 1 != 0, made: how & 2 != 0 }); },
                 _ => {}
             }
         }
@@ -116,6 +114,18 @@ impl Log {
     }
 }
 impl Drive {
+    fn gap(&mut self) {
+        self.live.clear();
+        self.at = -1;
+        self.whole = u64::MAX;
+    }
+    fn resume(&mut self, a: About, now: u64) -> bool {
+        if self.id == a.id && self.at >= a.first.max(a.lowest) && self.at <= a.next && self.whole != u64::MAX { return false; }
+        // A missed deletion makes every old file number suspect. Start a new observation.
+        self.live.clear();
+        (self.id, self.at, self.whole) = (a.id, a.next, now);
+        true
+    }
     /// How many changes were read. An error: the journal forgot something meanwhile.
     fn read(&mut self, h: &Open) -> Result<usize, ()> {
         let mut room = vec![0u64; 1 << 13];
@@ -125,22 +135,23 @@ impl Drive {
             let mut n = 0;
             if unsafe { DeviceIoControl(h.0, READ, &wish as *const _ as _, size_of::<Wish>() as u32, room.as_mut_ptr() as _, (room.len() * 8) as u32, &mut n, null_mut()) } == 0 { return Err(()); }
             let b = unsafe { std::slice::from_raw_parts(room.as_ptr() as *const u8, n as usize) };
-            if b.len() < 8 { return Ok(count); }
+            if b.len() < 8 { return Err(()); }
             let next = i64::from_le_bytes(b[..8].try_into().unwrap());
             let mut i = 8;
             while i + 60 <= b.len() {
                 let u4 = |o: usize| u32::from_le_bytes(b[i + o..i + o + 4].try_into().unwrap());
                 let u8_ = |o: usize| u64::from_le_bytes(b[i + o..i + o + 8].try_into().unwrap());
                 let len = u4(0) as usize;
-                if len < 60 || i + len > b.len() { break; }
+                if len < 60 || len > b.len() - i { return Err(()); }
                 if u16::from_le_bytes([b[i + 4], b[i + 5]]) == 2 {
                     count += 1;
                     let (file, when, why, kind) = (u8_(8), u8_(32), u4(40), u4(52));
                     if why & DELETE != 0 { self.live.remove(&file); }
                     else if why & (CREATE | RENAMED) != 0 { self.live.entry(file).or_insert(File { when, folder: kind & FILE_ATTRIBUTE_DIRECTORY != 0, made: false }).made |= why & CREATE != 0; }
-                }
+                } else { return Err(()); }
                 i += len;
             }
+            if i != b.len() || next < self.at || (next == self.at && i > 8) { return Err(()); }
             // Without a record in it, it has caught up.
             let done = next == self.at || b.len() == 8;
             self.at = next;
@@ -166,6 +177,20 @@ fn place(h: &Open, id: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missed_changes_cannot_keep_old_file_numbers() {
+        for (first, id, next) in [(12, 7, 20), (0, 9, 50), (0, 7, 3)] {
+            let mut log = Log::parse("drive C 7 10 3\n123 5 2\n");
+            assert_eq!(log.kept(), 1);
+            assert!(log.drives[0].resume(About { id, first, next, ..About::default() }, 100));
+            assert_eq!(log.kept(), 0);
+            assert!(!log.whole('C', 99));
+            log.drives[0].gap();
+            assert!(!log.whole('C', 100));
+        }
+        assert_eq!(Log::parse("drive CC 1 1 1\n123 5 2\n").kept(), 0);
+        assert_eq!(Log::parse("drive C 1 1 1\n123 5 9\n").kept(), 0);
+    }
     #[test]
     fn keeps_itself_as_text() {
         let live = [(1, File { when: 10, folder: true, made: true }), (u64::MAX, File { when: 11, folder: false, made: false })].into();
