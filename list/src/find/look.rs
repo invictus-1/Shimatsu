@@ -32,15 +32,14 @@ pub fn cat(rel: &str, strict: bool) -> Cat {
     const PROFILE: &[&str] = &["places.sqlite", "logins.json", "key4.db", "key3.db", "cookies.sqlite", "formhistory.sqlite", "favicons.sqlite", "login data", "web data", "bookmarks", "bookmarks.bak", "history", "global-messages-db.sqlite", "abook.sqlite", "history.mab", "abook.mab"];
     if PROFILE.contains(&name) || ext == "msf" || ext == "eml" || ext == "mbox" || ext == "pst" || ext == "ost" { return Cat::Personal; }
     if program { return Cat::Program; }
+    // A document remains a document in Templates, Catalogue or Cache.
+    if PERSONAL.contains(&ext) || ["bak", "old"].contains(&ext) { return Cat::Personal; }
     if ["log", "dmp", "mdmp", "etl", "evtx", "trace"].contains(&ext) || indir(&["log", "crash", "dump", "report"]) && ["txt", "json", "xml", ""].contains(&ext) { return Cat::Logs; }
-    if ["tmp", "temp", "cache", "bak", "old", "part", "crdownload"].contains(&ext) || indir(&["cache", "temp", "tmp", "gpucache", "shadercache", "blob_storage", "code cache", "thumbnails"]) { return Cat::Cache; }
-    if ["ini", "cfg", "conf", "config", "json", "xml", "yaml", "yml", "toml", "settings", "prefs", "plist", "reg", "properties", "lock", "lic"].contains(&ext) || settings_named { return Cat::Settings; }
+    if ["tmp", "temp", "cache", "part", "crdownload"].contains(&ext) || indir(&["cache", "temp", "tmp", "gpucache", "shadercache", "blob_storage", "code cache", "thumbnails"]) { return Cat::Cache; }
+    if ["ini", "cfg", "conf", "config", "json", "xml", "yaml", "yml", "toml", "settings", "prefs", "plist", "reg", "properties", "lock", "lic"].contains(&ext) || ext.is_empty() && settings_named { return Cat::Settings; }
     // What a browser inside a program keeps for itself.
     if ["local state", "preferences", "secure preferences", "network persistent state", "transportsecurity", "trust tokens", "trust tokens-journal", "cookies", "cookies-journal", "quotamanager", "quotamanager-journal", "sharedstorage", "sharedstorage-wal", "dips", "dips-wal", "lockfile"].contains(&name) { return Cat::Settings; }
     // "dat", "db" and the like can be anything, also the only copy of something you made. They stay "other".
-    // Pictures, music and text come with many programs. They look like yours only in a folder for things you made.
-    if ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "pdf", "odt", "ods", "odp", "rtf", "psd", "kra", "xcf", "blend", "sav", "save", "epub", "indd"].contains(&ext)
-        || PERSONAL.contains(&ext) && indir(&["save", "project", "document", "export", "backup", "screenshot", "drawing", "draft", "my "]) { return Cat::Personal; }
     Cat::Other
 }
 

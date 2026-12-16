@@ -166,7 +166,7 @@ impl<'a> Out<'a> {
         };
         if let Thing::Key(k) = thing {
             // A maker's key is made by its first program, and the next one writes its own things into it.
-            let came = self.came(k, 0);
+            let Some(came) = self.came(k, 0) else { return Some((Sure::Certain, format!("{made}. Shimatsu could not check every entry, so it isn't ticked."), 2)); };
             if came > 0 && !k.rsplit(|&c| c == b'\\' as u16).next().is_some_and(|n| self.who.named(&show(n))) { return Some((Sure::Certain, format!("{made}. Since then {} came into it, which could be another program's, so it isn't ticked.", many(came, "entry", "entries")), 2)); }
         }
         let Thing::Path(p) = thing else { return Some((Sure::Certain, format!("{made}."), 0)) };
@@ -177,7 +177,8 @@ impl<'a> Out<'a> {
         let path = std::path::PathBuf::from(show(p));
         if e.what == watch::What::File {
             return Some(match watch::photo::mark_of(&path) { Some(m) if m == e.mark => (Sure::Certain, format!("{made}, and it hasn't changed since."), 0), _ => {
-                let yours = !own && !matches!(look::cat(&shown(&path), false), Cat::Program | Cat::Cache | Cat::Logs);
+                let cat = look::cat(&shown(&path), false);
+                let yours = matches!(cat, Cat::Personal | Cat::Other) || !own && !matches!(cat, Cat::Program | Cat::Cache | Cat::Logs);
                 (Sure::Certain, format!("{made}. It has changed since{}", if yours { ", perhaps by you, so it isn't ticked." } else { "." }), if yours { 2 } else { 1 })
             } });
         }
@@ -221,16 +222,16 @@ impl<'a> Out<'a> {
         Some((Sure::Certain, format!("{made}. {since}{}", if unclear { if came == 0 { " What changed could be yours, so it isn't ticked." } else { " Some of that could be yours, so it isn't ticked." } } else { "" }), if unclear { 2 } else { 1 }))
     }
     /// How many entries in a key the list doesn't have.
-    fn came(&self, k: &[u16], depth: usize) -> u64 {
-        let Ok(key) = Key::open(None, k, READ, false) else { return 0 };
+    fn came(&self, k: &[u16], depth: usize) -> Option<u64> {
+        let key = Key::open(None, k, READ, false).ok()?;
         let (at, mut n) = (show(k).to_lowercase(), 0);
         let known = |k: &str| self.idx.get(k).is_some_and(|&i| self.rec.is_some_and(|r| r.entries[i].sure == Sure::Certain));
-        for v in key.values().unwrap_or_default() { n += !known(&format!("{at}|{}", show(&v.name).to_lowercase())) as u64; }
-        for c in key.children().unwrap_or_default() {
+        for v in key.values().ok()? { n += !known(&format!("{at}|{}", show(&v.name).to_lowercase())) as u64; }
+        for c in key.children().ok()? {
             let c = join(k, &c);
-            if !known(&show(&c).to_lowercase()) { n += 1; } else if depth < 8 { n += self.came(&c, depth + 1); }
+            if !known(&show(&c).to_lowercase()) { n += 1; } else if depth < 8 { n += self.came(&c, depth + 1)?; } else { return None; }
         }
-        n
+        Some(n)
     }
     fn gate(&self, thing: &Thing) -> Gate {
         let id = Some(self.who.id.as_slice());
@@ -652,7 +653,7 @@ impl<'a> Out<'a> {
                         else if low.ends_with(".lnk") { (Kind::Program, "A shortcut".to_string()) }
                         else if [".ttf", ".otf", ".fon", ".ttc"].iter().any(|x| low.ends_with(x)) { (Kind::Program, "A font".into()) }
                         else if n(Cat::Program) { (Kind::Program, "A program file".into()) }
-                        else if n(Cat::Personal) { (Kind::Yours, "A file that looks like yours".into()) }
+                        else if n(Cat::Personal) || n(Cat::Other) || l.incomplete { (Kind::Yours, "A file that may be yours".into()) }
                         else if n(Cat::Logs) { (Kind::Logs, "A log".into()) }
                         else if n(Cat::Cache) { (Kind::Cache, "A cache file".into()) }
                         else { (Kind::Settings, "A file".into()) };

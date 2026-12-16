@@ -74,7 +74,7 @@ fn not_sure_inside_a_certain_key_counts_as_come_since() {
     let (me, t) = (who("Lantern", "Lantern", None), world());
     let idx = l.entries.iter().enumerate().map(|(i, e)| (e.path.to_lowercase(), i)).collect();
     let o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: Some(&l), idx, several: false };
-    assert!(o.came(&k, 0) > 0);
+    assert!(o.came(&k, 0).is_some_and(|n| n > 0));
 }
 /// "Python 3.12" and "Python 3.13": both are called "python", and both use the folder that the first one made.
 /// Automatic watching only knew it by its name, and the name fits both.
@@ -140,6 +140,13 @@ fn nothing_in_documents_is_said_to_come_with_it_without_proof() {
         assert!(o.v[0].says.contains("among your own files") && !o.v[0].says.contains("came with the program"), "{}", o.v[0].says);
     }
 }
+#[test]
+fn labels_are_not_proof_for_documents() {
+    for name in [r"Templates\rent.pdf", r"Catalogue\diary.txt", "options.xlsx", "config-photo.png", "archive.bak", r"Cache\novel.docx"] {
+        assert!(matches!(look::cat(name, false), Cat::Personal | Cat::Other), "{name}");
+    }
+}
+
 #[test]
 fn a_picture_or_unknown_file_in_the_home_is_not_automatic() {
     let (me, t) = (who("Lantern", "Lantern", None), world());
