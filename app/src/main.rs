@@ -201,16 +201,25 @@ pub fn tells() -> bool { settings_file(false).and_then(|p| std::fs::read_to_stri
 fn load(a: &mut App, demo: bool) -> (Option<R>, bool) {
     let (mut rect, mut max) = (None, false);
     let text = settings_file(demo).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    load_text(a, &text, &mut rect, &mut max);
+    (rect, max)
+}
+
+fn load_text(a: &mut App, text: &str, rect: &mut Option<R>, max: &mut bool) {
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
-            "motion" | "keep" | "tick" | "quiet" | "tell" => a.prefs.read(k, v),
-            "max" => max = v == "1",
-            "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
-            _ => {}
+            "max" => *max = v == "1",
+            "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { *rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
+            _ => a.prefs.read(k, v),
         }
     }
-    (rect, max)
+}
+#[test]
+fn manual_updates_survive_reopening() {
+    let mut a = App::new(1.0);
+    load_text(&mut a, "updates=1\nchecked=87654\n", &mut None, &mut false);
+    assert_eq!((a.prefs.updates, a.prefs.checked), (1, 87654));
 }
 unsafe fn save(h: HWND) {
     let mut p: WINDOWPLACEMENT = std::mem::zeroed();
