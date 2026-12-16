@@ -1396,7 +1396,7 @@ impl App {
         // Head: title, count, filters.
         let hy = list.y + self.p(17.0);
         let tw = self.cv.text(F::Title, R::new(x0, hy, w, self.p(26.0)), t.ink, "Programs");
-        let total: u64 = self.progs.iter().map(|p| p.bytes).sum();
+        let total: u64 = self.progs.iter().map(|p| p.bytes).fold(0, u64::saturating_add);
         let count = format!("{} programs, {}", self.progs.len(), size(total));
         let mut fx = list.right() - self.p(PAD);
         for i in (0..FILTERS.len()).rev() {
@@ -1466,7 +1466,7 @@ impl App {
         // Footer.
         let f = self.foot(list);
         let ticked = self.ticked();
-        let bytes: u64 = ticked.iter().map(|&i| self.progs[i].bytes).sum();
+        let bytes: u64 = ticked.iter().map(|&i| self.progs[i].bytes).fold(0, u64::saturating_add);
         let by = f.y + (f.h - self.p(36.0)) / 2;
         if let Some(st) = self.stage.clone() {
             let round = self.round.clone();
@@ -1779,7 +1779,7 @@ impl App {
             let n_ticked = grp.items.iter().filter(|i| i.ticked).count();
             let words = if grp.kind == 1 || self.is_live() { format!("{} {}, {} ticked", grp.items.len(), if grp.items.len() == 1 { "thing" } else { "things" }, n_ticked) } else { grp.words.to_string() };
             self.cv.text(F::Body, R::new(gcols[3].0, y, gcols[3].1, gh), t.muted, &words);
-            let b: u64 = grp.items.iter().map(|i| i.bytes).sum();
+            let b: u64 = grp.items.iter().map(|i| i.bytes).fold(0, u64::saturating_add);
             if b > 0 { self.cv.text_r(F::Num, R::new(gcols[4].0, y + self.p(1.0), gcols[4].1, gh), t.ink, &size(b)); }
             let cs = self.p(15.0);
             self.cv.icon(if grp.open { ic::DOWN } else { ic::RIGHT }, gcols[5].0, cy - cs / 2, cs, t.muted);
@@ -2234,7 +2234,7 @@ impl App {
         let y = list.y + self.p(17.0);
         self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "History");
         const SUB: &str = "Everything you removed, and the way back. Click one to see what's in the box.";
-        let held: u64 = self.history.iter().map(|h| h.bytes).sum();
+        let held: u64 = self.history.iter().map(|h| h.bytes).fold(0, u64::saturating_add);
         let (holds, days) = (format!("The box holds {}", size(held)), format!("Each thing stays {} days", self.prefs.days()));
         let side = self.cv.width(F::Bold, &holds).max(self.cv.width(F::Body, &days));
         let y0 = if self.cv.width(F::Body, SUB) + self.p(24.0) + side <= w {
@@ -2319,7 +2319,7 @@ impl App {
         if let Some(rows) = self.sure.clone() {
             let these: Vec<&Past> = rows.iter().filter_map(|&i| self.history.get(i)).collect();
             let n: usize = these.iter().map(|h| h.things.len()).sum();
-            let b: u64 = these.iter().map(|h| h.bytes).sum();
+            let b: u64 = these.iter().map(|h| h.bytes).fold(0, u64::saturating_add);
             let asks = these.iter().any(|h| h.job.as_ref().is_some_and(|j| j.split('|').any(|j| j.starts_with("A:"))));
             let what = match these.as_slice() { [one] => format!("Delete {} for good?", one.name), _ => "Empty the whole box?".into() };
             let rest = if n > 0 { format!(" {n} {}, {}.", if n == 1 { "thing" } else { "things" }, size(b)) } else { format!(" {}.", size(b)) };
@@ -2664,6 +2664,14 @@ mod tests {
         (a, asked, tell)
     }
     fn item(ticked: bool, locked: bool, i: usize) -> Item { Item { name: format!("thing {i}"), place: String::new(), bytes: 1, ticked, says: String::new(), how: vec![], guess: String::new(), files: vec![], warn: String::new(), folder: false, real: Some((0, i)), locked } }
+    #[test]
+    fn damaged_program_sizes_do_not_stop_the_list() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1320, 812);
+        for p in &mut a.progs { p.bytes = u64::MAX; p.ticked = true; }
+        a.render();
+        assert!(a.spot(Act::Pick(0)).is_some());
+    }
     #[test]
     fn what_another_program_uses_is_never_ticked() {
         let (mut a, asked, _t) = window();
