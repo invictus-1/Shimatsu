@@ -174,12 +174,19 @@ unsafe fn work_area(h: HWND) -> RECT {
     m.rcWork
 }
 /// A window that fits stays where it is, if most of it can be seen.
-fn fit(r: R, work: RECT) -> R {
+fn fit(r: R, work: RECT, scale: f32) -> R {
     let (ww, wh) = (work.right - work.left, work.bottom - work.top);
-    let edge = 16;
-    if r.x >= work.left - edge && r.right() <= work.right + edge && r.y >= work.top - edge && r.bottom() <= work.bottom + edge { return r; }
-    let (w, h) = (r.w.min(ww), r.h.min(wh));
+    let (w, h) = (r.w.max((MIN.0 * scale) as i32).min(ww), r.h.max((MIN.1 * scale) as i32).min(wh));
     R::new(r.x.clamp(work.left, work.right - w), r.y.clamp(work.top, work.bottom - h), w, h)
+}
+#[test]
+fn a_damaged_placement_still_fits() {
+    let area = RECT { left: -1600, top: 40, right: 0, bottom: 1000 };
+    let r = fit(R::new(-200, 900, 4, 6), area, 1.25);
+    assert_eq!((r.x, r.y, r.w, r.h), (-1300, 250, 1300, 750));
+    let mut rect = None;
+    load_text(&mut App::new(1.0), "rect=2147483647,0,2,2", &mut rect, &mut false);
+    assert!(rect.is_none());
 }
 /// The smallest window, in points: the list, its side pane and the rail still fit.
 const MIN: (f32, f32) = (1040.0, 600.0);
@@ -198,11 +205,11 @@ fn demo_has_no_settings_file() {
 /// Should the tray part say what it noted? The window writes that, and only the window.
 pub fn tells() -> bool { settings_file(false).and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|s| !s.lines().any(|l| l.trim() == "tell=1")) }
 /// Returns the saved window rectangle and whether it was maximized.
-fn load(a: &mut App, demo: bool) -> (Option<R>, bool) {
+fn load(a: &mut App, demo: bool) -> (Option<R>, bool, bool) {
     let (mut rect, mut max) = (None, false);
     let text = settings_file(demo).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     load_text(a, &text, &mut rect, &mut max);
-    (rect, max)
+    (rect, max, text.lines().any(|l| l == "min=1"))
 }
 
 fn load_text(a: &mut App, text: &str, rect: &mut Option<R>, max: &mut bool) {
@@ -210,7 +217,11 @@ fn load_text(a: &mut App, text: &str, rect: &mut Option<R>, max: &mut bool) {
         match k {
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
             "max" => *max = v == "1",
-            "rect" => { let n: Vec<i32> = v.split(',').filter_map(|n| n.parse().ok()).collect(); if n.len() == 4 { *rect = Some(R::new(n[0], n[1], n[2], n[3])); } }
+            "rect" => { if let Some(n) = v.split(',').map(|n| n.parse::<i32>().ok()).collect::<Option<Vec<_>>>() {
+                    if n.len() == 4 && n[2] > 0 && n[3] > 0 && n[0].checked_add(n[2]).is_some() && n[1].checked_add(n[3]).is_some() {
+                        *rect = Some(R::new(n[0], n[1], n[2], n[3]));
+                    }
+                } }
             _ => a.prefs.read(k, v),
         }
     }
@@ -230,12 +241,13 @@ unsafe fn save(h: HWND) {
     m.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
+    let min = IsIconic(h) as u8;
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
     let theme = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| (!a.is_live(), THEMES[a.theme].id, a.prefs.text()))));
     if let Some((demo, theme, prefs)) = theme {
         let Some(f) = settings_file(demo) else { return };
         let _ = f.parent().map(std::fs::create_dir_all);
-        if let Err(e) = std::fs::write(f, format!("theme={theme}\nmax={max}\nrect={},{},{},{}\n{prefs}", r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)) { problems::note(problem_list::Problem::SettingsSave, &e); }
+        if let Err(e) = std::fs::write(f, format!("theme={theme}\nmax={max}\nmin={min}\nrect={},{},{},{}\n{prefs}", r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)) { problems::note(problem_list::Problem::SettingsSave, &e); }
     }
 }
 
@@ -397,7 +409,7 @@ fn main() {
     if !demo { tray::tell_trouble(); tray::revive(); }
     unsafe {
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
-        let (rect, max) = load(&mut app, demo);
+        let (rect, max, min) = load(&mut app, demo);
         if let Some(t) = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)).and_then(|id| THEMES.iter().position(|t| t.id == id)) { app.theme = t; }
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
@@ -416,7 +428,10 @@ fn main() {
             let m = MonitorFromRect(&RECT { left: r.x, top: r.y, right: r.right(), bottom: r.bottom() }, MONITOR_DEFAULTTONULL);
             let mut i: MONITORINFO = std::mem::zeroed();
             i.cbSize = size_of::<MONITORINFO>() as u32;
-            (GetMonitorInfoW(m, &mut i) != 0).then(|| fit(r, i.rcWork))
+            if GetMonitorInfoW(m, &mut i) == 0 { return None; }
+            let (mut dx, mut dy) = (0, 0);
+            let scale = if GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) >= 0 && dx > 0 { dx as f32 / 96.0 } else { s };
+            Some(fit(r, i.rcWork, scale))
         }).unwrap_or(R::new(work.left + (ww - dw) / 2, work.top + (wh - dh) / 2, dw, dh));
         let h = CreateWindowExW(0, CLASS, w!("Shimatsu"), WS_OVERLAPPEDWINDOW | if max { WS_MAXIMIZE } else { 0 }, r.x, r.y, r.w, r.h, null_mut(), null_mut(), inst, null());
         if h.is_null() { return; }
@@ -443,7 +458,7 @@ fn main() {
         if what == SETTINGS { app.act(Act::Page(Page::Settings)); }
         APP.with(|a| *a.borrow_mut() = Some(app));
         frame_colors(h);
-        ShowWindow(h, if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        ShowWindow(h, if min && what == FRONT { SW_SHOWMINIMIZED } else if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
         UpdateWindow(h);
         if !demo { asked(h, what, path); }
         let mut msg: MSG = std::mem::zeroed();
