@@ -282,7 +282,7 @@ fn neat(s: &str, most: usize) -> String {
 }
 /// The message's two lines.
 fn message(v: &[keep::Noted]) -> Option<(String, String)> {
-    let n: usize = v.iter().map(|n| n.certain).sum();
+    let n: usize = v.iter().fold(0usize, |sum, n| sum.saturating_add(n.certain));
     let things = if n == 1 { "one thing".to_string() } else { format!("{} things", crate::ui::commas(n)) };
     Some(match v {
         [] => return None,
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(message(&[one("Lantern", 42)]).unwrap(), ("Lantern was installed".to_string(), "Shimatsu noted 42 things that came with it.".to_string()));
         assert_eq!([0, 999, 1000, 1234567].map(crate::ui::commas), ["0", "999", "1,000", "1,234,567"]);
         assert_eq!(message(&[one("Lantern", 1)]).unwrap().1, "Shimatsu noted one thing that came with it.");
-        let long: Vec<_> = (0..40).map(|i| one(&format!("{}\r\n\u{202e}{i}", "𠮷".repeat(90)), usize::MAX / 50)).collect();
+        let long: Vec<_> = (0..40).map(|i| one(&format!("{}\r\n\u{202e}{i}", "𠮷".repeat(90)), usize::MAX)).collect();
         for v in [&long[..1], &long[..2], &long[..]] {
             let (a, b) = message(v).unwrap();
             assert!(a.encode_utf16().count() < 64 && b.encode_utf16().count() < 256, "{} {}", a.encode_utf16().count(), b.encode_utf16().count());
