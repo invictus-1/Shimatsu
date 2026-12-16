@@ -189,6 +189,11 @@ pub struct App {
     pub press: Option<Act>,
     pub maximized: bool,
     pub focused: bool,
+    details: Option<R>,
+    detail_offset: f32,
+    detail_room: f32,
+    detail_of: Option<Act>,
+    wrapping_details: bool,
     /// Windows' animations are on.
     pub smooth: bool,
     pub after: Vec<After>,
@@ -360,7 +365,7 @@ impl App {
             groups: demo::leftovers(), item: (1, 5), cleaned: None, history: demo::history(),
             starts: [("Cobalt Player", "Cobalt Tray", 0x1f6f8b, "Starts when you sign in", true), ("Fern Backup", "Fern Backup Agent", 0x3b7d3f, "Starts when you sign in", true), ("Kite Browser", "Kite Update", 0xc8502b, "Scheduled task, every hour", true), ("Maple Notes", "Quick Note", 0xa8620e, "Starts when you sign in", false), ("Quill PDF", "Quill Quickstart", 0x8c2f39, "Starts when you sign in", true)].into_iter().map(|(program, name, color, how, on)| Start { name: name.into(), program: program.into(), color, how: how.into(), on, locked: false, entry: None }).collect(),
             turned_off: [false; 2], start: 0, room: 0.0, scroll: 0.0, queue: vec![], going: None, removed: 0, stopping: false,
-            hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, smooth: true, after: vec![],
+            hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, details: None, detail_offset: 0.0, detail_room: 0.0, detail_of: None, wrapping_details: false, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
             live: None, real: vec![], loading: false, kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
             witems: vec![], wsel: None, fresh: vec![], narrow: false, side: false, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
@@ -1047,7 +1052,29 @@ impl App {
         let a = self.at(x, y);
         if let (Some(p), Some(a)) = (self.press.take(), a) { if p == a { self.act(a); } }
     }
-    pub fn wheel(&mut self, lines: f32) { self.scroll = (self.scroll - lines * 43.0 * 3.0).clamp(0.0, self.room); }
+    pub fn wheel(&mut self, lines: f32) {
+        if self.details.is_some_and(|r| r.has(self.mouse.0, self.mouse.1)) && self.detail_room > 0.0 {
+            self.detail_by(-lines * 84.0);
+        } else { self.scroll = (self.scroll - lines * 43.0 * 3.0).clamp(0.0, self.room); }
+    }
+    fn detail_by(&mut self, lines: f32) { self.detail_offset = (self.detail_offset + lines).clamp(0.0, self.detail_room); }
+    fn detail_start(&mut self, id: Act) -> i32 {
+        self.wrapping_details = true;
+        if self.detail_of != Some(id) { self.detail_of = Some(id); self.detail_offset = 0.0; }
+        self.p(self.detail_offset)
+    }
+    fn detail_end(&mut self, pane: R, end: i32, bottom: i32) {
+        self.wrapping_details = false;
+        if pane.right() <= 0 { return; }
+        self.details = Some(pane);
+        self.detail_room = (self.detail_offset + (end + self.p(10.0) - bottom) as f32 / self.cv.scale).max(0.0);
+        if self.detail_room < 1.0 { self.detail_room = 0.0; return; }
+        let track = (bottom - pane.y - self.p(18.0)).max(1);
+        let h = ((track as f32).powi(2) / (track + self.p(self.detail_room)) as f32) as i32;
+        let h = h.max(self.p(20.0)).min(track);
+        let y = pane.y + self.p(9.0) + ((track - h) as f32 * (self.detail_offset / self.detail_room).min(1.0)) as i32;
+        self.cv.round(R::new(pane.right() - self.p(7.0), y, self.p(4.0), h), self.p(2.0), self.t().accent);
+    }
     /// The page ended at `end`, with `bottom` as the last line that can be seen: how far it can be scrolled.
     fn ends(&mut self, end: i32, bottom: i32) { self.room = (self.scroll + (end - bottom) as f32 / self.cv.scale).max(0.0); }
     /// The search box is only where it finds something.
@@ -1065,6 +1092,7 @@ impl App {
             return;
         }
         match k {
+            0x21 | 0x22 if ctrl && self.details.is_some() => self.detail_by(if k == 0x21 { -240.0 } else { 240.0 }),
             0x46 if ctrl => self.finding = self.can_find(), // Ctrl+F
             // F5 reads the list again, for what was installed meanwhile.
             0x74 if self.is_live() && !self.busy() && !self.loading => match self.page {
@@ -1106,17 +1134,23 @@ impl App {
 
     // ---- drawing ----
 
-    pub fn hit(&mut self, r: R, a: Act) { self.hits.push((r, a)); }
+    pub fn hit(&mut self, r: R, a: Act) {
+        let seen = r.and(self.cv.clip_rect());
+        if seen.w > 0 && seen.h > 0 { self.hits.push((seen, a)); }
+    }
     pub fn hot(&self, a: Act) -> bool { self.hover == a }
 
     pub fn render(&mut self) {
         self.draw();
+        if self.detail_offset > self.detail_room + 0.5 { self.detail_offset = self.detail_room; self.draw(); }
         // The page got shorter: not below its end.
         if self.scroll > self.room + 0.5 { self.scroll = self.room; self.draw(); }
     }
     fn draw(&mut self) {
         self.hits.clear();
         self.tips.clear();
+        self.detail_room = 0.0;
+        self.details = None;
         self.room = 0.0;
         let t = self.t();
         let full = self.cv.full();
@@ -1365,7 +1399,7 @@ impl App {
     pub fn para(&mut self, x: i32, y: i32, w: i32, s: &str, f: F, c: u32, lh: f32) -> i32 {
         let size = match f { F::Say => 15.5, F::Small | F::Code => 13.0, _ => 14.0 };
         let line = self.p(size * lh);
-        let lines = self.cv.wrap(f, s, w, 8);
+        let lines = self.cv.wrap(f, s, w, if self.wrapping_details { 512 } else { 8 });
         for (i, l) in lines.iter().enumerate() { self.cv.text(f, R::new(x, y + i as i32 * line, w, line), c, l); }
         line * lines.len() as i32
     }
@@ -1616,6 +1650,7 @@ impl App {
         let gap = self.p(14.0);
         let by = pane.bottom() - self.p(20.0 + 36.0);
         let above = self.cv.clip(R::new(pane.x, pane.y, pane.w, by - gap - pane.y));
+        y -= self.detail_start(Act::Pick(self.sel));
         self.letter(x, y, true, p.color, &p.name);
         let tx = x + self.p(48.0 + 13.0);
         self.cv.text(F::H2, R::new(tx, y + self.p(2.0), w - self.p(61.0), self.p(23.0)), t.ink, &p.name);
@@ -1649,6 +1684,7 @@ impl App {
             dl(self, &mut y, "For", if p.only_me { "You" } else { "Everyone on this PC" }, false);
             if !p.folder.is_empty() { dl(self, &mut y, "Folder", &p.folder, true); }
             self.cv.unclip(above);
+            self.detail_end(pane, y, by - gap);
             let mut bx = x;
             if Self::tickable(&p) && !self.busy() { bx += self.button(x, by, false, true, Some(ic::BROOM), "Uninstall", Act::UninstallOne) + self.p(9.0); }
             if !p.folder.is_empty() { self.button(bx, by, false, false, None, "Open folder", Act::Open(0)); }
@@ -1698,6 +1734,7 @@ impl App {
         dl(self, &mut y, "For", if p.tag == Tag::Store { "You" } else { "Everyone on this PC" }, false);
         dl(self, &mut y, "Folder", &p.folder, true);
         self.cv.unclip(above);
+        self.detail_end(pane, y, by - gap);
         {
             let mut bx = x;
             let one = Self::tickable(&p) && !self.busy();
@@ -1953,6 +1990,7 @@ impl App {
         let lh = self.p(20.0);
         let by = pane.bottom() - self.p(20.0 + 36.0);
         let above = self.cv.clip(R::new(pane.x, pane.y, pane.w, by - gap - pane.y));
+        y -= self.detail_start(Act::Item(g, i));
         self.dot(x, y + lh / 2, grp.kind, 12.0);
         self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, KINDS[grp.kind]);
         y += lh + gap;
@@ -1978,8 +2016,9 @@ impl App {
             }
             y += gap - self.p(6.0);
         }
-        if !it.warn.is_empty() && !it.ticked { self.note(x, y, w, ic::WARN, t.warn, &it.warn, F::Body); }
+        if !it.warn.is_empty() && !it.ticked { y += self.note(x, y, w, ic::WARN, t.warn, &it.warn, F::Body); }
         self.cv.unclip(above);
+        self.detail_end(pane, y, by - gap);
         if it.locked { return; }
         self.button(x, by, false, true, Some(ic::CHECK), if it.ticked { "Untick it" } else { "Tick it" }, Act::ItemTick(g, i));
     }
@@ -2190,12 +2229,14 @@ impl App {
             let mut y = pane.y + self.p(20.0);
             let (gap, lh) = (self.p(14.0), self.p(20.0));
             let k = if fd.group == G::Probably { 7 } else { fd.kind as usize };
+            y -= self.detail_start(Act::WRow(self.wsel.unwrap_or(0)));
             self.dot(x, y + lh / 2, k, 12.0);
             self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, if fd.group == G::Probably { "Not sure" } else { KINDS[k] });
             y += lh + gap;
             y += self.where_is(x, y, w, &it, 2);
             // The kind is said above already.
-            self.para(x, y, w, it.says.split_once(". ").map_or(it.says.as_str(), |s| s.1), F::Say, t.ink, 1.5);
+            y += self.para(x, y, w, it.says.split_once(". ").map_or(it.says.as_str(), |s| s.1), F::Say, t.ink, 1.5);
+            self.detail_end(pane, y, pane.bottom());
             return;
         }
         let bg: Vec<&shimatsu_list::find::Found> = wd.found.iter().filter(|f| f.kind == shimatsu_list::find::Kind::Background).collect();
@@ -2731,6 +2772,19 @@ mod tests {
         a.stage = None;
         a.act(Act::GroupTick(0));
         assert!(!a.groups[0].items[0].ticked && !a.groups[0].items[2].ticked);
+    }
+    #[test]
+    fn long_folder_keeps_the_buttons_and_scrolls_separately() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1320, 630);
+        a.progs[a.sel].folder = "sample folder ".repeat(125);
+        a.render();
+        let before = a.spot(Act::UninstallOne);
+        assert!(a.detail_room > 240.0);
+        a.key(0x22, true);
+        a.render();
+        assert!(a.detail_offset > 0.0 && a.scroll == 0.0);
+        assert_eq!(a.spot(Act::UninstallOne), before);
     }
     #[test]
     fn hide_and_show_clear_the_tick() {
