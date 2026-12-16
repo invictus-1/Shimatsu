@@ -207,11 +207,11 @@ fn demo_has_no_settings_file() {
 /// Should the tray part say what it noted? The window writes that, and only the window.
 pub fn tells() -> bool { settings_file(false).and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|s| !s.lines().any(|l| l.trim() == "tell=1")) }
 /// Returns the saved window rectangle and whether it was maximized.
-fn load(a: &mut App, demo: bool) -> (Option<R>, bool, bool) {
+fn load(a: &mut App, demo: bool) -> (Option<R>, bool) {
     let (mut rect, mut max) = (None, false);
     let text = settings_file(demo).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
     load_text(a, &text, &mut rect, &mut max);
-    (rect, max, text.lines().any(|l| l == "min=1"))
+    (rect, max)
 }
 
 fn load_text(a: &mut App, text: &str, rect: &mut Option<R>, max: &mut bool) {
@@ -244,13 +244,12 @@ unsafe fn save(h: HWND) {
     m.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m);
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
-    let min = IsIconic(h) as u8;
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
     let theme = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| (!a.is_live(), THEMES[a.theme].id, a.prefs.text() + &a.hidden_text()))));
     if let Some((demo, theme, prefs)) = theme {
         let Some(f) = settings_file(demo) else { return };
         let _ = f.parent().map(std::fs::create_dir_all);
-        if let Err(e) = std::fs::write(f, format!("theme={theme}\nmax={max}\nmin={min}\nrect={},{},{},{}\n{prefs}", r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)) { problems::note(problem_list::Problem::SettingsSave, &e); }
+        if let Err(e) = std::fs::write(f, format!("theme={theme}\nmax={max}\nrect={},{},{},{}\n{prefs}", r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)) { problems::note(problem_list::Problem::SettingsSave, &e); }
     }
 }
 
@@ -422,7 +421,7 @@ fn main() {
     if !demo { tray::tell_trouble(); tray::revive(); }
     unsafe {
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
-        let (rect, max, min) = load(&mut app, demo);
+        let (rect, max) = load(&mut app, demo);
         if let Some(t) = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)).and_then(|id| THEMES.iter().position(|t| t.id == id)) { app.theme = t; }
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
@@ -472,7 +471,8 @@ fn main() {
         if what == SETTINGS { app.act(Act::Page(Page::Settings)); }
         APP.with(|a| *a.borrow_mut() = Some(app));
         frame_colors(h);
-        ShowWindow(h, if min && what == FRONT { SW_SHOWMINIMIZED } else if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
+        // Opened by the person, so never as only a button on the taskbar, even if it was closed minimized.
+        ShowWindow(h, if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
         UpdateWindow(h);
         if !demo { asked(h, what, path); }
         let mut msg: MSG = std::mem::zeroed();

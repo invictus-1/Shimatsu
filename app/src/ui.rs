@@ -1125,7 +1125,9 @@ impl App {
     pub fn tab(&mut self, reverse: bool) {
         self.finding = false;
         if self.menu.is_some() { self.key(if reverse { 0x26 } else { 0x28 }, false); return; }
-        let list: Vec<_> = self.stops().map(|(_, a)| a).collect();
+        // Each once, in the order drawn: a control hit twice would otherwise hold Tab between its two places.
+        let mut list: Vec<Act> = vec![];
+        for (_, a) in self.stops() { if !list.contains(&a) { list.push(a); } }
         if list.is_empty() { self.keyboard = None; return; }
         let at = list.iter().position(|a| self.keyboard == Some(*a));
         let next = if reverse { (at.unwrap_or(0) + list.len() - 1) % list.len() } else { at.map_or(0, |i| (i+1) % list.len()) };
@@ -2310,6 +2312,8 @@ impl App {
             let mut y = pane.y + self.p(20.0);
             let (gap, lh) = (self.p(14.0), self.p(20.0));
             let k = if fd.group == G::Probably { 7 } else { fd.kind as usize };
+            // Scrolled text stays inside the pane.
+            let above = self.cv.clip(pane);
             y -= self.detail_start(Act::WRow(self.wsel.unwrap_or(0)));
             self.dot(x, y + lh / 2, k, 12.0);
             self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, if fd.group == G::Probably { "Not sure" } else { KINDS[k] });
@@ -2317,6 +2321,7 @@ impl App {
             y += self.where_is(x, y, w, &it, 2);
             // The kind is said above already.
             y += self.para(x, y, w, it.says.split_once(". ").map_or(it.says.as_str(), |s| s.1), F::Say, t.ink, 1.5);
+            self.cv.unclip(above);
             self.detail_end(pane, y, pane.bottom());
             return;
         }
@@ -2900,9 +2905,13 @@ mod tests {
         for (page, ..) in PAGES {
             a.act(Act::Page(page));
             a.render();
-            let list: Vec<_> = a.stops().map(|(_, act)| act).collect();
+            let all: Vec<_> = a.stops().map(|(_, act)| act).collect();
+            let mut list: Vec<Act> = vec![];
+            for x in &all { if !list.contains(x) { list.push(*x); } }
+            if all.len() != list.len() { println!("{page:?}: {} controls drawn twice", all.len() - list.len()); }
             assert!(!list.is_empty());
             a.keyboard = None;
+            // Every control once, then round again: Tab never sticks.
             for act in &list { a.tab(false); assert_eq!(a.keyboard, Some(*act), "{page:?}"); }
             a.tab(false);
             a.tab(true);

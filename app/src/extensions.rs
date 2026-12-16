@@ -136,6 +136,7 @@ fn fake_profiles_only() {
     std::fs::File::create_new(version.join("manifest.json")).unwrap().write_all(br#"{"name":"Sample tabs"}"#).unwrap();
     let mut rows = vec![];
     inventory(Browser::Chrome, &root, &mut rows);
+    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name, "Sample tabs");
     assert!(rows[0].bytes.unwrap() > 0);
