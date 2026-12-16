@@ -250,7 +250,7 @@ impl Track for run::Running {
 }
 struct There<'a> { h: &'a mut Helper, id: u32, last: (bool, Option<u32>, Vec<String>) }
 impl Track for There<'_> {
-    fn busy(&mut self) -> bool { if let Ok(s) = self.h.state(self.id) { self.last = s; } else { self.last.0 = false; } self.last.0 }
+    fn busy(&mut self) -> bool { if let Ok(s) = self.h.state(self.id) { self.last = s; } else { self.last = (false, None, vec![]); } self.last.0 }
     fn running(&mut self) -> Vec<String> { self.last.2.clone() }
     fn stop(&mut self) -> bool { self.h.stop(self.id) }
     fn code(&mut self) -> Option<u32> { self.last.1 }
@@ -258,14 +258,21 @@ impl Track for There<'_> {
     fn can_stop(&self) -> bool { true }
 }
 
-/// Follows it until it ends, asking the person if it runs too long. Says whether they had it stopped.
-fn follow(t: &mut dyn Track, name: &str, quiet: bool, q: &AtomicBool, ask_rx: &mpsc::Receiver<Ask>, send: &dyn Fn(News)) -> bool {
+/// None means we could not confirm completion. Never look for leftovers in that case.
+fn follow(t: &mut dyn Track, name: &str, quiet: bool, q: &AtomicBool, ask_rx: &mpsc::Receiver<Ask>, send: &dyn Fn(News)) -> Option<bool> {
     let limit = if quiet { QUIET_WAIT } else { OPEN_WAIT };
     let mut asked_at = Duration::ZERO;
     let t0 = Instant::now();
     let mut stopped = false;
-    while t.busy() {
-        if q.load(Relaxed) { break; }
+    loop {
+        if q.load(Relaxed) { return None; }
+        if !t.busy() {
+            t.code()?;
+            // Recheck after Windows has had time to report a later child.
+            std::thread::sleep(Duration::from_millis(800));
+            if q.load(Relaxed) { return None; }
+            if !t.busy() { return t.code().map(|_| stopped); }
+        }
         let secs = t0.elapsed().as_secs();
         if t0.elapsed() - asked_at > Duration::from_secs(limit) {
             send(News::Stage(Stage::Hung { name: name.into(), waiting: t.running(), mins: secs / 60, can_stop: t.can_stop() }));
@@ -274,16 +281,55 @@ fn follow(t: &mut dyn Track, name: &str, quiet: bool, q: &AtomicBool, ask_rx: &m
                 match ask_rx.recv_timeout(Duration::from_millis(500)) {
                     Ok(Ask::Hang(true)) => { asked_at = t0.elapsed(); break; }
                     Ok(Ask::Hang(false)) => { stopped = t.stop(); asked_at = t0.elapsed(); break; }
-                    _ => { if !t.busy() { break; } }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                    _ => { if q.load(Relaxed) { return None; } if !t.busy() { break; } }
                 }
             }
-            if stopped { break; }
+            if stopped { continue; }
         }
         send(News::Stage(Stage::Running { name: name.into(), quiet, raised: t.raised(), secs }));
         std::thread::sleep(Duration::from_millis(400));
     }
-    std::thread::sleep(Duration::from_millis(800));
-    stopped
+}
+
+#[cfg(test)]
+mod follow_clock {
+    use super::*;
+    struct Lost;
+    impl Track for Lost {
+        fn busy(&mut self) -> bool { false }
+        fn running(&mut self) -> Vec<String> { vec![] }
+        fn stop(&mut self) -> bool { unreachable!() }
+        fn code(&mut self) -> Option<u32> { None }
+        fn raised(&self) -> bool { true }
+        fn can_stop(&self) -> bool { false }
+    }
+    #[test]
+    fn a_lost_helper_never_means_done() {
+        let (_tx, rx) = mpsc::channel();
+        assert_eq!(follow(&mut Lost, "Night Ink", true, &AtomicBool::new(false), &rx, &|_| {}), None);
+        assert_eq!(follow(&mut Sample(Instant::now()), "Night Ink", true, &AtomicBool::new(true), &rx, &|_| {}), None);
+    }
+    struct Sample(Instant);
+    impl Track for Sample {
+        fn busy(&mut self) -> bool { self.0.elapsed().as_millis() < 525 }
+        fn running(&mut self) -> Vec<String> { vec![] }
+        fn stop(&mut self) -> bool { panic!("unexpected stop") }
+        fn code(&mut self) -> Option<u32> { Some(0) }
+        fn raised(&self) -> bool { false }
+        fn can_stop(&self) -> bool { false }
+    }
+    #[test]
+    fn made_up_child_wait() {
+        let (_tx, rx) = mpsc::channel();
+        for _ in 0..3 {
+            let mut sample = Sample(Instant::now());
+            assert_eq!(follow(&mut sample, "Night Ink", true, &AtomicBool::new(false), &rx, &|_| {}), Some(false));
+            let ms = sample.0.elapsed().as_millis();
+            assert!(ms >= 525);
+            println!("own 125 ms, then child 400 ms (simulated), overhead {} ms, total {ms} ms", ms - 525);
+        }
+    }
 }
 
 /// Into the box: what was ticked, for each removed program. What needs administrator rights goes through the helper.
@@ -662,7 +708,11 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                                 }
                             }
                             Way::Own { line, quiet, .. } => {
-                                let judge = |stopped: bool, code: Option<u32>| {
+                                let judge = |finished: Option<bool>, code: Option<u32>| {
+                                    let Some(stopped) = finished else {
+                                        st.store(true, Relaxed);
+                                        return Outcome::Not("Lost track of the uninstaller. Check that it finished before looking for leftovers. The queue has stopped.".into());
+                                    };
                                     if !remove::still_there(&p) { Outcome::Gone }
                                     else if stopped { Outcome::Still("You stopped its uninstaller, so it's still installed.".into()) }
                                     else if code == Some(1602) { Outcome::Still("Its uninstaller was cancelled.".into()) }
@@ -706,7 +756,15 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                         let found = if matches!(outcome, Outcome::Gone | Outcome::Forced) {
                             send(News::Stage(Stage::Finding(name.clone())));
                             // As it is now: what was one of this PC's protectors until a moment ago may have leftovers, too.
-                            match World::here() { Ok(t) => remove::leftovers(&p, &b, &t), Err(_) => remove::leftovers(&p, &b, &world) }
+                            match World::here() {
+                                Ok(t) => remove::leftovers(&p, &b, &t),
+                                Err(_) => {
+                                    st.store(true, Relaxed);
+                                    done.push(Done { program: p.clone(), outcome: Outcome::Not("The list of protected files could not be refreshed. No leftovers were selected.".into()), found: vec![] });
+                                    rounds.push((p, b, vec![]));
+                                    break;
+                                }
+                            }
                         } else { vec![] };
                         done.push(Done { program: p.clone(), outcome, found: found.clone() });
                         rounds.push((p, b, found));

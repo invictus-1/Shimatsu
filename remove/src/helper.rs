@@ -206,7 +206,8 @@ impl Helper {
         for l in self.ask(&format!("STATE\t{id}"))? {
             let f: Vec<&str> = l.split('\t').collect();
             if let ["STATE", busy, code, running] = f.as_slice() {
-                return Ok((*busy == "1", code.parse().ok(), uhs(running).unwrap_or_default().split('\n').filter(|s| !s.is_empty()).map(String::from).collect()));
+                if !matches!(*busy, "0" | "1") { return Err("Incomplete status.".into()); }
+                return Ok((*busy == "1", code.parse().ok(), uhs(running).ok_or("Incomplete status.")?.split('\n').filter(|s| !s.is_empty()).map(String::from).collect()));
             }
         }
         Err("The helper didn't answer.".into())

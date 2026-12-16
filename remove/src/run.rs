@@ -11,6 +11,17 @@ use windows_sys::Win32::{
 /// Programs an uninstaller may open on its way out that have nothing to do with it, like a page saying goodbye.
 const NOT_IT: [&str; 10] = ["msedge.exe", "chrome.exe", "firefox.exe", "iexplore.exe", "opera.exe", "brave.exe", "vivaldi.exe", "explorer.exe", "notepad.exe", "werfault.exe"];
 
+// JOBOBJECT_BASIC_PROCESS_ID_LIST begins with two DWORDs, even on 64-bit Windows.
+#[repr(C)]
+struct JobIds { assigned: u32, returned: u32, ids: [usize; 256] }
+
+#[test]
+fn first_job_child_follows_two_counts() {
+    assert_eq!(std::mem::offset_of!(JobIds, ids), 8);
+    let sample = JobIds { assigned: 1, returned: 1, ids: [47; 256] };
+    assert_eq!(&sample.ids[..sample.returned as usize], &[47]);
+}
+
 pub struct Running {
     /// Null when Windows started it for us with administrator rights: such a process can't be put in our job.
     job: HANDLE,
@@ -20,9 +31,9 @@ pub struct Running {
     /// Every process that belongs to it, by number, with when it began (numbers are used again) and a handle.
     seen: HashMap<u32, (u64, HANDLE, String)>,
     pub began: Instant,
-    /// The program's own files, by name in small letters. If one of them runs on after its uninstaller ended
-    /// (some open the program again, or a tray part), that isn't the uninstaller any more.
-    own: Vec<String>,
+    /// Registration names cannot prove that a child has finished doing removal work.
+    removing: bool,
+    incomplete: bool,
 }
 unsafe impl Send for Running {}
 
@@ -95,12 +106,12 @@ fn begin(file: Option<&str>, line: &str) -> Start {
             CloseHandle(job);
             return match e { ERROR_ELEVATION_REQUIRED => Start::NeedsAdmin, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Start::Missing, e => Start::Failed(format!("Windows couldn't start it (error {e}).")) };
         }
-        AssignProcessToJobObject(job, pi.hProcess);
+        let assigned = AssignProcessToJobObject(job, pi.hProcess) != 0;
         ResumeThread(pi.hThread);
         CloseHandle(pi.hThread);
         let mut seen = HashMap::new();
         seen.insert(pi.dwProcessId, (born(pi.hProcess), pi.hProcess, exe_name(pi.hProcess)));
-        Start::Ok(Running { job, raised: false, root: (pi.dwProcessId, pi.hProcess), seen, began: Instant::now(), own: vec![] })
+        Start::Ok(Running { job, raised: false, root: (pi.dwProcessId, pi.hProcess), seen, began: Instant::now(), removing: false, incomplete: !assigned })
     }
 }
 
@@ -123,23 +134,23 @@ pub fn start_raised(file: &str, rest: &str) -> Start {
         let id = GetProcessId(i.hProcess);
         let mut seen = HashMap::new();
         seen.insert(id, (born(i.hProcess), i.hProcess, exe_name(i.hProcess)));
-        Start::Ok(Running { job: null_mut(), raised: true, root: (id, i.hProcess), seen, began: Instant::now(), own: vec![] })
+        Start::Ok(Running { job: null_mut(), raised: true, root: (id, i.hProcess), seen, began: Instant::now(), removing: false, incomplete: id == 0 })
     }
 }
 
 impl Running {
-    pub fn own(&mut self, exes: &[String]) { self.own = exes.to_vec(); }
-    /// Still part of the uninstaller: not something that only says goodbye, and not the program itself.
-    fn counts(&self, name: &str) -> bool { !NOT_IT.contains(&name) && !self.own.iter().any(|o| o == name) }
+    pub fn own(&mut self, _exes: &[String]) { self.removing = true; }
+    fn counts(&self, name: &str) -> bool { self.removing || !NOT_IT.contains(&name) }
     /// Looks again. True while anything of it still runs.
     pub fn busy(&mut self) -> bool {
         unsafe {
             // Everything in its job, then everything any of them started outside it (administrator prompts do that).
-            let mut ids = [0usize; 2 + 256];
-            if !self.job.is_null() && QueryInformationJobObject(self.job, JobObjectBasicProcessIdList, ids.as_mut_ptr() as *mut _, size_of_val(&ids) as u32, null_mut()) != 0 {
-                let n = ids[1].min(256);
-                for &id in &ids[2..2 + n] { self.follow(id as u32, None); }
-            }
+            let mut ids: JobIds = std::mem::zeroed();
+            if !self.job.is_null() && QueryInformationJobObject(self.job, JobObjectBasicProcessIdList, std::ptr::addr_of_mut!(ids).cast(), size_of_val(&ids) as u32, null_mut()) != 0 {
+                let n = (ids.returned as usize).min(ids.ids.len());
+                if ids.assigned as usize > n { self.incomplete = true; }
+                for &id in &ids.ids[..n] { self.follow(id as u32, None); }
+            } else if !self.job.is_null() { self.incomplete = true; }
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snap != INVALID_HANDLE_VALUE {
                 let mut e: PROCESSENTRY32W = std::mem::zeroed();
@@ -147,15 +158,21 @@ impl Running {
                 let mut ok = Process32FirstW(snap, &mut e) != 0;
                 let mut kids = vec![];
                 while ok { kids.push((e.th32ProcessID, e.th32ParentProcessID)); ok = Process32NextW(snap, &mut e) != 0; }
+                if kids.is_empty() || GetLastError() != ERROR_NO_MORE_FILES { self.incomplete = true; }
                 CloseHandle(snap);
                 // Several rounds, so grandchildren are found in the same look.
-                for _ in 0..4 {
+                loop {
                     let before = self.seen.len();
                     for &(id, parent) in &kids { if !self.seen.contains_key(&id) { if let Some(&(t, ..)) = self.seen.get(&parent) { self.follow(id, Some(t)); } } }
                     if self.seen.len() == before { break; }
                 }
-            }
-            self.seen.values().any(|(_, h, name)| self.counts(name) && WaitForSingleObject(*h, 0) == WAIT_TIMEOUT)
+            } else { self.incomplete = true; }
+            let mut failed = false;
+            let busy = self.seen.values().any(|(_, h, name)| self.counts(name) && match WaitForSingleObject(*h, 0) {
+                WAIT_TIMEOUT => true, WAIT_OBJECT_0 => false, _ => { failed = true; false }
+            });
+            self.incomplete |= failed;
+            busy
         }
     }
     /// `after`: its parent's start. A process can't be younger than the one that started it, so an older one only has a reused number.
@@ -163,8 +180,12 @@ impl Running {
         if self.seen.contains_key(&id) { return; }
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, id);
         let h = if h.is_null() { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, id) } else { h };
-        if h.is_null() { return; }
+        if h.is_null() {
+            if GetLastError() != ERROR_INVALID_PARAMETER { self.incomplete = true; }
+            return;
+        }
         let t = born(h);
+        if t == 0 { self.incomplete = true; }
         if after.is_some_and(|a| t < a) { CloseHandle(h); return; }
         self.seen.insert(id, (t, h, exe_name(h)));
     }
@@ -175,6 +196,7 @@ impl Running {
     }
     /// What the first process said when it ended. For Windows' installer this tells cancelled from done.
     pub fn code(&self) -> Option<u32> {
+        if self.removing && self.incomplete { return None; }
         let mut c = 0;
         unsafe { (GetExitCodeProcess(self.root.1, &mut c) != 0 && c != STILL_ACTIVE as u32).then_some(c) }
     }
