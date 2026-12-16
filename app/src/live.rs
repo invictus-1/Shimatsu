@@ -866,7 +866,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                             match World::here() {
                                 Ok(t) => {
                                     let mut f = remove::leftovers(&p, &b, &t);
-                                    for (e, eb) in &linked { for x in remove::leftovers(e, eb, &t) { if !f.iter().any(|y| y.thing == x.thing) { f.push(x); } } }
+                                    for (e, eb) in &linked { remove::merge(&mut f, remove::leftovers(e, eb, &t)); }
                                     f
                                 }
                                 Err(_) => {

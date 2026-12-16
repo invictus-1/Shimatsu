@@ -144,6 +144,27 @@ fn inventory(p: &Program, t: &World) -> (Scan, Vec<Who>) {
     })
 }
 
+/// Adds what a second look found (a package's entry in Windows' list, say) to what the first found. The same thing,
+/// however it's spelled, is shown once: with the careful verdict if either look has one (another program uses it,
+/// or it's yours), otherwise with the one that has proof.
+pub fn merge(found: &mut Vec<Found>, more: Vec<Found>) {
+    fn same(a: &Thing, b: &Thing) -> bool {
+        match (a, b) {
+            (Thing::Path(x), Thing::Path(y)) | (Thing::Key(x), Thing::Key(y)) => up(x) == up(y),
+            (Thing::Value(k, v), Thing::Value(l, u)) => up(k) == up(l) && up(v) == up(u),
+            (Thing::Service(x), Thing::Service(y)) | (Thing::Task(x), Thing::Task(y)) => x.eq_ignore_ascii_case(y),
+            _ => false,
+        }
+    }
+    let rank = |f: &Found| match f.group { Group::Shared => 0, Group::Yours => 1, Group::Certain => 2, Group::Probably => 3 };
+    for m in more {
+        match found.iter_mut().find(|f| same(&f.thing, &m.thing)) {
+            Some(f) => if rank(&m) < rank(f) { *f = m; },
+            None => found.push(m),
+        }
+    }
+}
+
 pub fn leftovers(p: &Program, b: &Before, t: &World) -> Vec<Found> {
     let (s, others) = inventory(p, t);
     find::find_with(&b.who, &others, &s, t, b.rec.as_ref())
@@ -324,6 +345,18 @@ mod tests {
         }
     }
     /// A package goes through its own tool, by its name alone, unless it protects this PC.
+    #[test]
+    fn the_same_thing_is_shown_once_with_the_careful_verdict() {
+        let f = |p: &str, group: Group, ticked: bool| Found { thing: Thing::Path(w(p)), kind: Kind::Program, group, ticked, bytes: 0, files: 1, says: String::new() };
+        let mut found = vec![f(r"C:\Program Files\Night Ink", Group::Probably, false), f(r"C:\Users\x\Docs", Group::Certain, true)];
+        merge(&mut found, vec![f(r"C:\PROGRAM FILES\NIGHT INK", Group::Certain, true), f(r"C:\users\X\docs", Group::Yours, false), f(r"C:\Temp\ink", Group::Probably, false)]);
+        assert_eq!(found.len(), 3);
+        assert!(found[0].ticked && found[0].group == Group::Certain, "proof beats a hint");
+        assert!(!found[1].ticked && found[1].group == Group::Yours, "yours beats proof");
+        let mut kept = vec![f(r"C:\x", Group::Shared, false)];
+        merge(&mut kept, vec![f(r"c:\X", Group::Certain, true)]);
+        assert!(!kept[0].ticked, "another program's stays unticked");
+    }
     #[test]
     fn a_package_goes_through_its_tool() {
         use list::packages::Manager;

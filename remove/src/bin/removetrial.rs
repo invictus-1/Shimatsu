@@ -304,8 +304,8 @@ fn packages_trial() {
     let areas = pk::areas();
     println!("protected: {areas:?}");
     println!("choco.exe: {:?}", remove::choco());
-    let all = list::all(&t);
-    let packages: Vec<Program> = all.iter().filter(|p| matches!(p.from, list::From::Managed(..))).cloned().collect();
+    // As the window lists them: Windows' list, and the packages beside it.
+    let packages: Vec<Program> = pk::installed();
     println!("{} packages: {:?}", packages.len(), packages.iter().map(|p| (&p.name, &p.from, p.guarded)).collect::<Vec<_>>());
     let mut helper: Option<Helper> = None;
     for p in &packages {
@@ -346,7 +346,7 @@ fn packages_trial() {
         if there || !left.is_empty() || !remove::managed_ended(code) { wrong += 1; println!("  WRONG: not removed"); continue; }
         let t2 = World::here().unwrap();
         let mut found = remove::leftovers(p, &b, &t2);
-        for (e, eb) in &linked { for f in remove::leftovers(e, eb, &t2) { if !found.iter().any(|x| x.thing == f.thing) { found.push(f); } } }
+        for (e, eb) in &linked { remove::merge(&mut found, remove::leftovers(e, eb, &t2)); }
         for f in &found {
             let a = if let Thing::Path(x) = &f.thing { pk::area(&show(x), &areas) } else { None };
             println!("  {} {:?} {:?}: {} ({} files) {:?}", if f.ticked { "[x]" } else { "[ ]" }, f.group, f.kind, thing(&f.thing), f.files, a);

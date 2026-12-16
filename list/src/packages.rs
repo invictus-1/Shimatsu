@@ -23,7 +23,8 @@ impl Manager {
         let dir = root.join(id);
         if !plain(&dir) { return None; }
         let manifest = match self {
-            Self::Scoop => version(&dir)?.join("manifest.json"),
+            // Scoop 0.6 writes scoop-manifest.json; earlier ones manifest.json. Scoop reads them in that order too.
+            Self::Scoop => { let v = version(&dir)?; ["scoop-manifest.json", "manifest.json"].iter().map(|n| v.join(n)).find(|p| p.exists())? }
             Self::Chocolatey => dir.join(format!("{id}.nuspec")),
         };
         let meta = std::fs::symlink_metadata(&manifest).ok()?;
@@ -198,6 +199,12 @@ fn a_package_is_found_by_its_manifest() {
         assert!(p.role == Role::Own && p.remove.is_empty() && p.keys.is_empty());
         assert_eq!(p.maker, m.label());
     }
+    // Scoop 0.6's name for it, behind a version the way Scoop links it.
+    let tea = root.join("morning-tea");
+    std::fs::create_dir_all(tea.join("current")).unwrap();
+    std::fs::File::create_new(tea.join("current/scoop-manifest.json")).unwrap().write_all(br#"{"version":"1.0.0"}"#).unwrap();
+    assert!(Manager::Scoop.package(&root, "morning-tea").is_some());
+    assert!(Manager::Scoop.package(&root, "night-ink-two").is_none());
 }
 
 #[test]
