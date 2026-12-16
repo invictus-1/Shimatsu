@@ -400,6 +400,7 @@ impl Vault {
         let mut made: Vec<(usize, Node, Vec<fs::File>)> = vec![];
         let mut outcome: std::collections::HashMap<usize, Res<Entry>> = Default::default();
         for &n in &order {
+            cut::here();
             let what = self.jobs[j].items[n].what.clone();
             let other = self.jobs[j].items.iter().enumerate().any(|(m, i)| m != n && covers(&i.what, &what) && (m < n || !covers(&what, &i.what)));
             match if other { Err(No::WithOther) } else { self.copy_one(t, j, n, &what) } {

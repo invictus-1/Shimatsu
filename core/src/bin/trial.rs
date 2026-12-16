@@ -265,6 +265,58 @@ fn many(count: u64, from: u64) {
 
 // ---- power cuts ----
 
+/// Saving a program's settings, since round 2 with every copy forced onto the disk together: the power goes at every
+/// step, and again while it's put right. The registry is never touched, nothing is left half done, and whatever the box
+/// says it saved comes back after an uninstaller deleted it.
+fn save_cuts(seeds: u64) {
+    if admin() { reg::take_privileges(); }
+    let h = home("C");
+    let (mut steps, mut again) = (0i64, 0);
+    let title = format!("{}cut", shimatsu_core::vault::SAVED);
+    for seed in 1..=seeds {
+        for at in 1.. {
+            wipe(&h);
+            build(seed, true);
+            let before = snap();
+            let done = child("save", seed, at) == 0;
+            let d = &mut dice(seed * 1000 + at as u64);
+            for _ in 0..d.n(4) { let n = 1 + d.n(25) as i64; if child("open", seed, n) == 77 { again += 1; } }
+            let at_ = format!("seed {seed}, save cut at {at}");
+            let mut v = open(&h);
+            assert!(v.lost.is_empty(), "{at_}: lost {:?}", v.lost);
+            drop(v);
+            v = open(&h);
+            assert!(v.interrupted.is_empty(), "{at_}: never settles");
+            let changed = diff(&before, &snap());
+            assert!(changed.is_empty(), "{at_}: saving changed something:\n{}", changed.join("\n"));
+            match v.jobs.iter().find(|j| j.title == title) {
+                None => assert!(!done, "{at_}: done, but no job"),
+                Some(j) => {
+                    for i in &j.items { assert!(matches!(i.state, State::Boxed | State::Stays(_)), "{at_}: left open: {} {:?}", i.what, i.state); }
+                    let saved: Vec<Item> = j.items.iter().filter(|i| i.state == State::Boxed).cloned().collect();
+                    assert!(!done || saved.len() == j.items.len(), "{at_}: done, but not all saved");
+                    // As the uninstaller would: away with what the box says it has.
+                    for i in &saved {
+                        match &i.what {
+                            What::Key(k) => { if let Ok(n) = Node::read(None, k, rights()) { n.remove(None, rights()).unwrap(); } }
+                            What::Value(k, x) => { let _ = reg::open_at(k, rights(), true).and_then(|k| k.unset(x)); }
+                            _ => {}
+                        }
+                    }
+                    let id = j.id.clone();
+                    for (n, r) in v.undo(&id, None, Clash::Ask, seed).unwrap() { r.unwrap_or_else(|e| panic!("{at_}: undo {n}: {e}")); }
+                    let wrong = diff(&before, &snap());
+                    assert!(wrong.is_empty(), "{at_}: after undo:\n{}", wrong.join("\n"));
+                }
+            }
+            if done { steps += at - 1; break; }
+        }
+    }
+    wipe(&h);
+    clean();
+    println!("power cut at every step of saving, {seeds} made-up programs: {steps} steps, and {again} more cuts while putting things right. The registry untouched; all that was saved came back.");
+}
+
 /// What the small made-up program left here, found by looking.
 fn there() -> Vec<Item> {
     let (b, k) = (bases().remove(0), keys().remove(0));
@@ -284,6 +336,7 @@ fn step(phase: &str, seed: u64, at: i64) {
     match phase {
         "open" => {}
         "remove" => { v.remove("cut", None, items, seed).unwrap(); }
+        "save" => { v.save("cut", None, there().into_iter().filter(|i| matches!(i.what, What::Key(_) | What::Value(..))).collect(), seed).unwrap(); }
         "undo" => { for (_, r) in v.undo(&last.unwrap(), None, Clash::Ask, seed).unwrap() { r.unwrap(); } }
         "swap" => { for (_, r) in v.undo(&last.unwrap(), None, Clash::Swap, seed).unwrap() { r.unwrap(); } }
         "erase" => v.erase(&last.unwrap()).unwrap(),
@@ -820,6 +873,7 @@ fn main() {
     match a.first().map(|s| s.as_str()).unwrap_or("") {
         "many" => many(n(1, 100) as u64, n(2, 1) as u64),
         "cuts" => cuts(n(1, 3) as u64),
+        "savecuts" => save_cuts(n(1, 3) as u64),
         "tricks" => tricks(),
         "tidy" => tidy(),
         "audit" => audit(),
@@ -827,7 +881,7 @@ fn main() {
         "drive" => drive(&a[1]),
         "unplug" => unplug(&a[1], false),
         "usb" => usb(&a[1], n(2, 0), &a[3]),
-        p @ ("remove" | "undo" | "swap" | "erase" | "open") => step(p, n(1, 1) as u64, n(2, -1)),
+        p @ ("remove" | "save" | "undo" | "swap" | "erase" | "open") => step(p, n(1, 1) as u64, n(2, -1)),
         _ => eprintln!("many <count> [from] | cuts <programs> | tricks | audit | drive <letter>; 'user' first: without administrator"),
     }
 }
