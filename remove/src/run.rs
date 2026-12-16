@@ -16,6 +16,18 @@ const NOT_IT: [&str; 10] = ["msedge.exe", "chrome.exe", "firefox.exe", "iexplore
 struct JobIds { assigned: u32, returned: u32, ids: [usize; 256] }
 
 #[test]
+fn what_a_goodbye_page_or_explorer_starts_is_left_alone() {
+    let mut r = Running { job: null_mut(), raised: false, root: (1, null_mut()), seen: HashMap::new(), began: Instant::now(), removing: true, incomplete: false, left: HashMap::new() };
+    r.seen.insert(1, (100, null_mut(), "unins000.exe".into()));
+    r.seen.insert(2, (200, null_mut(), "explorer.exe".into()));
+    r.seen.insert(3, (300, null_mut(), "msedge.exe".into()));
+    r.left.insert(4, 400);
+    assert!(r.counts("unins000.exe") && r.counts("libreoffice.exe") && !r.counts("explorer.exe") && !r.counts("msedge.exe") && !r.counts("notepad.exe"));
+    assert_eq!((r.left_parent(1), r.left_parent(2), r.left_parent(3), r.left_parent(4), r.left_parent(5)), (None, Some(200), Some(300), Some(400), None));
+    r.seen.clear();
+}
+
+#[test]
 fn first_job_child_follows_two_counts() {
     assert_eq!(std::mem::offset_of!(JobIds, ids), 8);
     let sample = JobIds { assigned: 1, returned: 1, ids: [47; 256] };
@@ -34,6 +46,8 @@ pub struct Running {
     /// Registration names cannot prove that a child has finished doing removal work.
     removing: bool,
     incomplete: bool,
+    /// What a goodbye page or a new Explorer started, by number, with when it began: the person's, never waited for or ended.
+    left: HashMap<u32, u64>,
 }
 unsafe impl Send for Running {}
 
@@ -111,7 +125,7 @@ fn begin(file: Option<&str>, line: &str) -> Start {
         CloseHandle(pi.hThread);
         let mut seen = HashMap::new();
         seen.insert(pi.dwProcessId, (born(pi.hProcess), pi.hProcess, exe_name(pi.hProcess)));
-        Start::Ok(Running { job, raised: false, root: (pi.dwProcessId, pi.hProcess), seen, began: Instant::now(), removing: false, incomplete: !assigned })
+        Start::Ok(Running { job, raised: false, root: (pi.dwProcessId, pi.hProcess), seen, began: Instant::now(), removing: false, incomplete: !assigned, left: HashMap::new() })
     }
 }
 
@@ -134,39 +148,65 @@ pub fn start_raised(file: &str, rest: &str) -> Start {
         let id = GetProcessId(i.hProcess);
         let mut seen = HashMap::new();
         seen.insert(id, (born(i.hProcess), i.hProcess, exe_name(i.hProcess)));
-        Start::Ok(Running { job: null_mut(), raised: true, root: (id, i.hProcess), seen, began: Instant::now(), removing: false, incomplete: id == 0 })
+        Start::Ok(Running { job: null_mut(), raised: true, root: (id, i.hProcess), seen, began: Instant::now(), removing: false, incomplete: id == 0, left: HashMap::new() })
     }
 }
 
 impl Running {
     pub fn own(&mut self, _exes: &[String]) { self.removing = true; }
-    fn counts(&self, name: &str) -> bool { self.removing || !NOT_IT.contains(&name) }
+    /// A browser with a goodbye page, a restarted Explorer, Notepad with a readme, the crash reporter: they may run for
+    /// hours and are the person's, so they never keep a removal waiting. Everything else counts, the program's own files too.
+    fn counts(&self, name: &str) -> bool { !NOT_IT.contains(&name) }
+    /// When `p` began, if it is one of those or something they started: then its children are the person's too.
+    fn left_parent(&self, p: u32) -> Option<u64> {
+        match self.seen.get(&p) { Some((t, _, n)) => (!self.counts(n)).then_some(*t), None => self.left.get(&p).copied() }
+    }
+    /// Notes `id` as the person's when it really is younger than that parent. False when it can't be told: then it is followed.
+    unsafe fn leave(&mut self, id: u32, after: u64) -> bool {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if h.is_null() { return GetLastError() == ERROR_INVALID_PARAMETER; }
+        let t = born(h);
+        CloseHandle(h);
+        if t == 0 || t < after { return false; }
+        self.left.insert(id, t);
+        true
+    }
     /// Looks again. True while anything of it still runs.
     pub fn busy(&mut self) -> bool {
         unsafe {
-            // Everything in its job, then everything any of them started outside it (administrator prompts do that).
+            // Everything in its job, then who started whom: what a new Explorer starts lands in the job too, and is the person's.
             let mut ids: JobIds = std::mem::zeroed();
+            let mut members = vec![];
             if !self.job.is_null() && QueryInformationJobObject(self.job, JobObjectBasicProcessIdList, std::ptr::addr_of_mut!(ids).cast(), size_of_val(&ids) as u32, null_mut()) != 0 {
                 let n = (ids.returned as usize).min(ids.ids.len());
                 if ids.assigned as usize > n { self.incomplete = true; }
-                for &id in &ids.ids[..n] { self.follow(id as u32, None); }
+                members.extend(ids.ids[..n].iter().map(|&id| id as u32));
             } else if !self.job.is_null() { self.incomplete = true; }
             let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            let mut kids = vec![];
             if snap != INVALID_HANDLE_VALUE {
                 let mut e: PROCESSENTRY32W = std::mem::zeroed();
                 e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
                 let mut ok = Process32FirstW(snap, &mut e) != 0;
-                let mut kids = vec![];
                 while ok { kids.push((e.th32ProcessID, e.th32ParentProcessID)); ok = Process32NextW(snap, &mut e) != 0; }
                 if kids.is_empty() || GetLastError() != ERROR_NO_MORE_FILES { self.incomplete = true; }
                 CloseHandle(snap);
-                // Several rounds, so grandchildren are found in the same look.
-                loop {
-                    let before = self.seen.len();
-                    for &(id, parent) in &kids { if !self.seen.contains_key(&id) { if let Some(&(t, ..)) = self.seen.get(&parent) { self.follow(id, Some(t)); } } }
-                    if self.seen.len() == before { break; }
-                }
             } else { self.incomplete = true; }
+            let parent: HashMap<u32, u32> = kids.iter().copied().collect();
+            // Several rounds, so grandchildren are found in the same look, and a job member after the one that started it.
+            loop {
+                let before = self.seen.len() + self.left.len();
+                for &id in &members {
+                    if self.seen.contains_key(&id) || self.left.contains_key(&id) { continue; }
+                    match parent.get(&id).and_then(|&p| self.left_parent(p)) { Some(t) if self.leave(id, t) => {} _ => self.follow(id, None) }
+                }
+                for &(id, p) in &kids {
+                    if self.seen.contains_key(&id) || self.left.contains_key(&id) { continue; }
+                    if let Some(t) = self.left_parent(p) { if !self.leave(id, t) && self.seen.contains_key(&p) { self.follow(id, Some(t)); } }
+                    else if let Some(&(t, ..)) = self.seen.get(&p) { self.follow(id, Some(t)); }
+                }
+                if self.seen.len() + self.left.len() == before { break; }
+            }
             let mut failed = false;
             let busy = self.seen.values().any(|(_, h, name)| self.counts(name) && match WaitForSingleObject(*h, 0) {
                 WAIT_TIMEOUT => true, WAIT_OBJECT_0 => false, _ => { failed = true; false }
@@ -202,13 +242,23 @@ impl Running {
     }
     /// Ends everything of it. Only ever after the person said so. False if Windows wouldn't let us
     /// (it runs with administrator rights): then the person closes it.
+    /// Ending the whole job at once only when everything in it is the uninstaller's: a new Explorer or a browser in it,
+    /// and what they started, stay running. Otherwise one by one.
     pub fn stop(&mut self) -> bool {
+        self.busy();
         unsafe {
-            if !self.job.is_null() { TerminateJobObject(self.job, 1); }
-            for (_, h, n) in self.seen.values() { if !NOT_IT.contains(&n.as_str()) { TerminateProcess(*h, 1); } }
+            if !self.job.is_null() && self.all_ours() { TerminateJobObject(self.job, 1); }
+            for (_, h, n) in self.seen.values() { if self.counts(n) { TerminateProcess(*h, 1); } }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
         !self.busy()
+    }
+    /// True only when Windows gave the whole job list and each one in it is followed and counts.
+    unsafe fn all_ours(&self) -> bool {
+        let mut ids: JobIds = std::mem::zeroed();
+        if QueryInformationJobObject(self.job, JobObjectBasicProcessIdList, std::ptr::addr_of_mut!(ids).cast(), size_of_val(&ids) as u32, null_mut()) == 0 { return false; }
+        let n = ids.returned as usize;
+        n <= ids.ids.len() && ids.assigned as usize == n && ids.ids[..n].iter().all(|&id| self.seen.get(&(id as u32)).is_some_and(|(_, _, name)| self.counts(name)))
     }
 }
 impl Drop for Running {
