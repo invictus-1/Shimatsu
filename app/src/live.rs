@@ -511,6 +511,7 @@ impl Later {
 /// The fresh program for one the window shows, which may be from the kept list: removing goes only by a fresh look.
 /// Whether it protects this PC is asked again, of the whole look.
 fn fresh(p: &Program, all: &[Program], t: &World) -> Option<Program> {
+    if matches!(p.from, list::From::Managed(..)) { return None; }
     let mut f = all.iter().find(|f| list::kept::same(f, p) && f.name == p.name)?.clone();
     f.guarded = t.protects(&f.keys, f.home.as_deref().unwrap_or_default());
     Some(f)
@@ -609,7 +610,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                 Err(mpsc::TryRecvError::Disconnected) => break,
                 Err(mpsc::TryRecvError::Empty) => {
                     let Some(&i) = sizes.front() else { continue };
-                    let b = all.get(i).map_or(0, |p| list::size::of(p, &all, &hu).bytes());
+                    let b = all.get(i).filter(|p| !matches!(p.from, list::From::Managed(..))).map_or(0, |p| list::size::of(p, &all, &hu).bytes());
                     // Broken off halfway: that's no number yet.
                     if hu.load(Relaxed) { continue; }
                     sizes.pop_front();
@@ -642,6 +643,8 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                     later.arrived();
                     if !counted.is_empty() { known = std::mem::take(&mut all).into_iter().zip(counted.iter().copied()).collect(); }
                     all = list::all(later.ready().unwrap_or(&folders)).into_iter().filter(|p| p.hidden.is_none()).collect();
+                    all.extend(list::packages::installed());
+                    all.sort_by_cached_key(|p| p.name.to_lowercase());
                     send(News::Listed(all.clone()));
                     // What it knew stays until it's counted again; what's new or has another version is counted first.
                     counted = sizes_from(&known, &all);

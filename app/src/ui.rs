@@ -1710,6 +1710,8 @@ impl App {
         y += self.p(48.0) + gap;
         let k = kinds(t);
         let (icon, c, say) = match p.tag {
+            Tag::Shared if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| matches!(p.from, shimatsu_list::From::Managed(..))) =>
+                (ic::LOCK, t.muted, format!("Managed by {}. Use that tool to change it.", p.maker)),
             Tag::Shared => (ic::LOCK, t.muted, "Other programs need it, so it can't be ticked.".to_string()),
             Tag::Broken if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| p.guarded) => (ic::WARN, t.warn, "Its own uninstaller is missing. It protects this PC, so only its maker's removal tool should remove it.".to_string()),
             Tag::Broken => (ic::WARN, t.warn, "Its own uninstaller is missing. Shimatsu can remove it by force, backed up first.".to_string()),

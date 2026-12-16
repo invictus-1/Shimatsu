@@ -26,7 +26,7 @@ fn yes(b: bool) -> &'static str { if b { "1" } else { "0" } }
 
 /// One line for a program and its size (0: not counted).
 fn line(p: &Program, size: u64) -> String {
-    let (kind, a, b) = match &p.from { From::Setup => ("S", "", ""), From::Msi(c) => ("M", c.as_str(), ""), From::Steam(i) => ("T", i.as_str(), ""), From::Store(n, f) => ("A", n.as_str(), f.as_str()) };
+    let (kind, a, b) = match &p.from { From::Managed(..) => unreachable!("managed entries are live only"), From::Setup => ("S", "", ""), From::Msi(c) => ("M", c.as_str(), ""), From::Steam(i) => ("T", i.as_str(), ""), From::Store(n, f) => ("A", n.as_str(), f.as_str()) };
     let keys: Vec<String> = p.keys.iter().map(|k| show(k)).collect();
     let day = p.day.map_or(String::new(), |(y, m, d)| format!("{y}-{m}-{d}"));
     let (broken, why) = match &p.broken { Broken::None => ("", ""), Broken::NoUninstaller => ("u", ""), Broken::Missing(f) => ("m", f.as_str()), Broken::Unknown => ("k", ""), Broken::NoPackage => ("p", "") };
@@ -59,7 +59,7 @@ fn read(l: &str) -> Option<(Program, u64)> {
 /// The whole file. It ends with a line of its own, so a list cut short is never mistaken for a whole one.
 pub fn text(programs: &[Program], sizes: &[u64]) -> String {
     let mut o = String::from(HEAD) + "\n";
-    for (i, p) in programs.iter().enumerate() { o += &line(p, sizes.get(i).copied().unwrap_or(0)); o.push('\n'); }
+    for (i, p) in programs.iter().enumerate() { if matches!(p.from, From::Managed(..)) { continue; } o += &line(p, sizes.get(i).copied().unwrap_or(0)); o.push('\n'); }
     o + END + "\n"
 }
 /// `None` unless it's whole and every line can be read: then the window opens as it always did.

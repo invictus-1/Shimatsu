@@ -38,7 +38,7 @@ pub fn table(progs: &[Prog], real: &[Program], comma: char) -> String {
     let mut out = String::from("\u{feff}") + &line(&["Name", "Version", "Made by", "Size in KB", "Installed", "Last used", "From", "For", "Folder"]);
     for p in sorted(progs) {
         let r = p.real.and_then(|i| real.get(i));
-        let from = match r.map(|r| &r.from) { Some(From::Store(..)) => "Microsoft Store", Some(From::Steam(_)) => "Steam", _ => "" };
+        let from = match r.map(|r| &r.from) { Some(From::Store(..)) => "Microsoft Store", Some(From::Steam(_)) => "Steam", Some(From::Managed(m, _)) => m.label(), _ => "" };
         let kb = if p.bytes == 0 { String::new() } else { p.bytes.div_ceil(1024).to_string() };
         out += &line(&[&p.name, &p.version, &p.maker, &kb, &iso(p.day), &iso(day_of(r.and_then(|r| r.used))), from, if p.only_me { "Only me" } else { "Everyone" }, &p.folder]);
     }

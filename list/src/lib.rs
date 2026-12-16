@@ -6,6 +6,7 @@ pub mod command;
 pub mod disk;
 pub mod find;
 pub mod kept;
+pub mod packages;
 pub mod size;
 pub mod store;
 pub mod used;
@@ -18,6 +19,7 @@ pub type Day = (u16, u16, u16);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum From {
+    Managed(packages::Manager, String),
     /// It has its own uninstaller.
     Setup,
     /// Installed by Windows' own installer, with its number.

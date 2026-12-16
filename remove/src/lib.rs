@@ -51,6 +51,7 @@ pub fn way(p: &Program, quiet: bool) -> Way {
     match &p.from {
         From::Store(full, _) => return Way::Store(full.clone()),
         From::Steam(id) => return Way::Steam(id.clone()),
+        From::Managed(m, _) => return Way::Refused(format!("Manage this package in {}.", m.label())),
         _ => {}
     }
     if p.broken != Broken::None {
