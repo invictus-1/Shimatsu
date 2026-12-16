@@ -33,6 +33,8 @@ impl Job {
     pub fn size(&self) -> u64 { self.boxed().map(|(_, i)| i.size.bytes).sum() }
     /// Written down first, then done. If it can't be written, it isn't done.
     fn note(&mut self, e: Entry) -> Res<()> { self.journal.add(&e)?; replay(&mut self.items, &[e]); Ok(()) }
+    /// The same for several, written in one go.
+    fn note_all(&mut self, es: Vec<Entry>) -> Res<()> { self.journal.add_all(&es)?; replay(&mut self.items, &es); Ok(()) }
     /// Something that has happened. If there's no room to write it down, it's still true, and the next start finds out by looking.
     fn done(&mut self, e: Entry) { let _ = self.journal.add(&e); replay(&mut self.items, &[e]); }
 }
@@ -62,7 +64,20 @@ fn num(n: usize) -> Name { w(&n.to_string()) }
 const MAGIC: &[u8] = b"Shimatsu registry 1\n";
 
 /// Writes a file and comes back only when it's on the disk.
-fn put(p: PathBuf, b: &[u8]) -> Res<()> { use std::io::Write; let mut f = fs::File::create(p)?; f.write_all(b)?; f.sync_all()?; Ok(()) }
+fn put(p: PathBuf, b: &[u8]) -> Res<()> { let f = put_open(p, b)?; f.sync_all()?; Ok(()) }
+/// Written, but not yet forced onto the disk: the caller does that, for many at once.
+fn put_open(p: PathBuf, b: &[u8]) -> Res<fs::File> { use std::io::Write; let mut f = fs::OpenOptions::new().read(true).write(true).create(true).truncate(true).open(p)?; f.write_all(b)?; Ok(f) }
+/// Forces all of these onto the disk. Waiting for one after the other is what takes the time; Windows can write many at once.
+fn sync_together(files: &[&fs::File]) -> Vec<Res<()>> {
+    let chunk = files.len().div_ceil(8).max(1);
+    std::thread::scope(|s| {
+        let hs: Vec<_> = files.chunks(chunk).map(|c| s.spawn(move || c.iter().map(|f| f.sync_all().map_err(No::from)).collect::<Vec<_>>())).collect();
+        hs.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+    })
+}
+fn read_node(path: &[u16], value: Option<&[u16]>, r: Rights) -> Res<Node> {
+    match value { None => Node::read(None, path, r), Some(v) => value_node(path, v, r) }
+}
 /// The same thing as a normal `.reg` file, for whoever has to do without Shimatsu.
 fn reg_file(node: &Node) -> Vec<u8> {
     let mut s = String::from("\u{feff}Windows Registry Editor Version 5.00\r\n");
@@ -81,8 +96,8 @@ fn store_node(node: &Node) -> Vec<u8> {
     b.extend(body);
     b
 }
-fn load_node(p: PathBuf) -> Res<Node> {
-    let b = fs::read(p)?;
+fn load_node(p: PathBuf) -> Res<Node> { node_from(&fs::read(p)?) }
+fn node_from(b: &[u8]) -> Res<Node> {
     let b = b.strip_prefix(MAGIC).ok_or(No::Damaged)?;
     let (head, mut body) = b.split_at_checked(16).ok_or(No::Damaged)?;
     if head[..8] != (body.len() as u64).to_le_bytes() || head[8..] != reg::fnv(body).to_le_bytes() { return Err(No::Damaged); }
@@ -291,6 +306,11 @@ impl Vault {
         files::walk_own(&self.folder(&id), false)?.flush()?;
         self.jobs.push(Job { id, title: title.into(), program: program.map(|p| p.to_vec()), time: now, keep: false, by: self.who.clone(), soon: None, items, journal });
         let j = self.jobs.len() - 1;
+        if copy {
+            self.copy_in(&world, j);
+            self.jobs[j].done(Entry::End);
+            return Ok(j);
+        }
         // Services and tasks first: a running service holds its files. And what one that stays still starts has to stay too.
         let mut held: Vec<Name> = vec![];
         for n in self.order(j) {
@@ -368,6 +388,83 @@ impl Vault {
         // If this can't be confirmed it still happened. The journal then says "going", and the next start looks.
         let _ = dir.flush();
         Ok(())
+    }
+
+    /// Saving copies takes nothing away, so one copy needn't be on the disk before the next is made. Each is written; then
+    /// all of them are forced onto the disk together, read back, and compared with the registry once more; and only then
+    /// written down, in one go. So a journal entry still never names a copy that isn't on the disk, and whoever saves
+    /// starts the uninstaller only once this has come back. LibreOffice has 1,431 of them: five waits for the disk each
+    /// were half a minute on a real PC.
+    fn copy_in(&mut self, t: &World, j: usize) {
+        let order = self.order(j);
+        let mut made: Vec<(usize, Node, Vec<fs::File>)> = vec![];
+        let mut outcome: std::collections::HashMap<usize, Res<Entry>> = Default::default();
+        for &n in &order {
+            let what = self.jobs[j].items[n].what.clone();
+            let other = self.jobs[j].items.iter().enumerate().any(|(m, i)| m != n && covers(&i.what, &what) && (m < n || !covers(&what, &i.what)));
+            match if other { Err(No::WithOther) } else { self.copy_one(t, j, n, &what) } {
+                Ok((node, files)) => made.push((n, node, files)),
+                Err(e) => { outcome.insert(n, Err(e)); }
+            }
+        }
+        cut::here();
+        let handles: Vec<&fs::File> = made.iter().flat_map(|m| m.2.iter()).collect();
+        let synced = sync_together(&handles);
+        drop(handles);
+        let folder = files::walk_own(&self.folder(&self.jobs[j].id), false).and_then(|d| d.flush());
+        cut::here();
+        let mut shut: Vec<fs::File> = vec![];
+        for (i, (n, node, files)) in made.into_iter().enumerate() {
+            let check = || -> Res<Entry> {
+                use std::io::{Read, Seek};
+                folder.clone()?;
+                for r in synced.get(2 * i..2 * i + 2).ok_or(No::Damaged)? { r.clone()?; }
+                let (path, value) = match &self.jobs[j].items[n].what { What::Key(k) => (k.clone(), None), What::Value(k, v) => (k.clone(), Some(v.clone())), _ => return Err(No::Damaged) };
+                // Read back from the file itself, still open: what's in it is what the disk now has.
+                let mut back = vec![];
+                let mut f = files.get(1).ok_or(No::Damaged)?;
+                f.seek(std::io::SeekFrom::Start(0))?;
+                f.read_to_end(&mut back)?;
+                if node_from(&back)? != node { return Err(No::Damaged); }
+                if read_node(&path, value.as_deref(), self.r)? != node { return Err(No::Changed); }
+                let (keys, values) = node.count();
+                let bytes = back.len() as u64;
+                Ok(Entry::Going { n, place: vec![], size: Size { things: if value.is_some() { 1 } else { (keys + values) as u64 }, bytes }, marks: self.dead(j, n), tag: Tag::default() })
+            };
+            outcome.insert(n, check());
+            shut.extend(files);
+        }
+        // Closing is checked by whatever guards the PC, one file at a time: these too go together.
+        let chunk = shut.len().div_ceil(8).max(1);
+        std::thread::scope(|s| { while !shut.is_empty() { let rest = shut.split_off(shut.len().saturating_sub(chunk)); s.spawn(move || drop(rest)); } });
+        // Written down in the order they'd have been one by one: saved, or why it stays.
+        let mut entries = vec![];
+        for &n in &order {
+            match outcome.remove(&n) {
+                Some(Ok(going)) => { entries.push(going); entries.push(Entry::Boxed { n }); }
+                Some(Err(e)) => entries.push(Entry::Stays { n, why: e.to_string() }),
+                None => {}
+            }
+        }
+        let wrote = self.jobs[j].note_all(entries.clone());
+        for e in &entries {
+            match (e, &wrote) {
+                // A copy of something still there isn't needed; one of something gone was never made.
+                (Entry::Stays { n, .. }, Ok(())) => { if self.still_there(&self.jobs[j].items[*n].what.clone()) { let _ = self.throw(j, *n); } }
+                (Entry::Going { n, .. } | Entry::Stays { n, .. }, Err(why)) => { self.jobs[j].done(Entry::Stays { n: *n, why: why.to_string() }); let _ = self.throw(j, *n); }
+                _ => {}
+            }
+        }
+    }
+    /// One copy, written but not yet on the disk, after the same checks as `take_key`.
+    fn copy_one(&self, t: &World, j: usize, n: usize, what: &What) -> Res<(Node, Vec<fs::File>)> {
+        let (path, value) = match what { What::Key(k) => (k, None), What::Value(k, v) => (k, Some(v.as_slice())), _ => return Err(No::Failed("Only registry entries can be saved.".into())) };
+        self.allowed(t, what, self.jobs[j].items[n].by_hand, self.jobs[j].program.clone().as_deref(), false)?;
+        let node = read_node(path, value, self.r)?;
+        unguarded(t, &node)?;
+        windows_free(t, &node)?;
+        let files = vec![put_open(self.saved(j, n, "reg"), &reg_file(&node))?, put_open(self.saved(j, n, "key"), &store_node(&node))?];
+        Ok((node, files))
     }
 
     fn take_key(&mut self, t: &World, j: usize, n: usize, path: &[u16], value: Option<&[u16]>, copy: bool) -> Res<()> {
@@ -530,6 +627,9 @@ impl Vault {
         if m.is_empty() || m.iter().any(with) { 0 } else { DEAD }
     }
     fn missing(&self, j: usize, n: usize) -> Vec<Name> {
+        // Only these can name a program file that's gone; for the rest the saved copy needn't be opened.
+        let what = &self.jobs[j].items[n].what;
+        if !matches!(what, What::Service(_) | What::Task(_)) && !matches!(what, What::Value(k, _) if show(&up(k)).contains(r"\CURRENTVERSION\RUN")) { return vec![]; }
         let Ok(node) = load_node(self.saved(j, n, "key")) else { return vec![] };
         let files: Vec<Name> = match &self.jobs[j].items[n].what {
             What::Service(_) => sched::file_in(&node).into_iter().collect(),

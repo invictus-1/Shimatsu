@@ -126,11 +126,18 @@ impl Journal {
         Ok((Journal { file: f, len: good as u64, broken: false }, out))
     }
     /// Writes one entry, and comes back only when it's really on the disk.
-    pub fn add(&mut self, e: &Entry) -> Res<()> {
-        let body = e.pack();
-        let mut b = (body.len() as u64).to_le_bytes().to_vec();
-        b.extend(fnv(&body).to_le_bytes());
-        b.extend(body);
+    pub fn add(&mut self, e: &Entry) -> Res<()> { self.add_all(std::slice::from_ref(e)) }
+    /// Several entries in one write, and back only when all of them are on the disk. A power cut in between leaves
+    /// whole entries and half of one, and the half is cut off when it's opened again, as with one.
+    pub fn add_all(&mut self, es: &[Entry]) -> Res<()> {
+        if es.is_empty() { return Ok(()); }
+        let mut b = vec![];
+        for e in es {
+            let body = e.pack();
+            b.extend((body.len() as u64).to_le_bytes());
+            b.extend(fnv(&body).to_le_bytes());
+            b.extend(body);
+        }
         cut::here();
         if self.broken { self.back()?; }
         if let Err(e) = self.write(&b) {
