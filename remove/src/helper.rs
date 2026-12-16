@@ -280,15 +280,14 @@ impl Job {
     }
 }
 
-// An append-only log under the administrator's protected folder. Reserve the
-// attempt before asking Windows so a crash or a second window cannot repeat it.
-fn once_per_day(log: &str, now: u64) -> Option<bool> {
-    if log.is_empty() { return None; }
-    if !log.ends_with('\n') { return Some(false); }
-    let Some((at, result)) = log.lines().last().and_then(|l| l.split_once(' ')) else { return Some(false) };
-    let Ok(at) = at.parse::<u64>() else { return Some(false) };
-    if now < at { return Some(false); }
-    (now - at < 86400).then_some(result == "ready")
+// An append-only log under the administrator's protected folder, held shut while Windows is asked, so a second
+// window waits its turn. A point made in the last 24 hours is used again: at most one a day. Anything else (none
+// yet, refused, a try a crash cut short, a clock that went back) means asking Windows again right away, so a refused
+// try never keeps the next removal waiting for a day. Chris's choice, round 2.
+fn ready_today(log: &str, now: u64) -> bool {
+    let Some((at, result)) = log.lines().last().and_then(|l| l.split_once(' ')) else { return false };
+    let Ok(at) = at.parse::<u64>() else { return false };
+    result.trim() == "ready" && at <= now && now - at < 86400
 }
 
 fn request_point() -> Option<bool> {
@@ -305,7 +304,9 @@ fn request_point() -> Option<bool> {
     let mut log = String::new();
     file.read_to_string(&mut log).ok()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    if let Some(ok) = once_per_day(&log, now) { return Some(ok); }
+    if ready_today(&log, now) { return Some(true); }
+    // A line cut short stays a line of its own.
+    if !log.is_empty() && !log.ends_with('\n') { writeln!(file).ok()?; }
     writeln!(file, "{now} pending").ok()?;
     file.sync_all().ok()?;
     let mut info = RESTOREPOINTINFOW { dwEventType: BEGIN_SYSTEM_CHANGE, dwRestorePtType: APPLICATION_UNINSTALL, ..Default::default() };
@@ -314,7 +315,12 @@ fn request_point() -> Option<bool> {
     label[..description.len()].copy_from_slice(&description);
     info.szDescription = label;
     let mut status = STATEMGRSTATUS::default();
-    if unsafe { SRSetRestorePointW(&info, &mut status) } == 0 || status.nStatus != ERROR_SUCCESS { return None; }
+    if unsafe { SRSetRestorePointW(&info, &mut status) } == 0 || status.nStatus != ERROR_SUCCESS {
+        let code = { status.nStatus };
+        let _ = writeln!(file, "{now} refused {code}");
+        let _ = file.sync_all();
+        return None;
+    }
     info.dwEventType = END_SYSTEM_CHANGE;
     info.llSequenceNumber = status.llSequenceNumber;
     if unsafe { SRSetRestorePointW(&info, &mut status) } == 0 || status.nStatus != ERROR_SUCCESS || info.llSequenceNumber <= 0 { return None; }
@@ -325,12 +331,17 @@ fn request_point() -> Option<bool> {
 
 #[test]
 fn point_limit_survives_restart_failure_and_clock_change() {
-    assert_eq!(once_per_day("", 10), None);
-    assert_eq!(once_per_day("10 pending\n", 12), Some(false));
-    assert_eq!(once_per_day("10 pending\n10 ready\n", 86409), Some(true));
-    assert_eq!(once_per_day("10 ready\n", 86410), None);
-    assert_eq!(once_per_day("10 ready\n", 2), Some(false));
-    assert_eq!(once_per_day("partial", 100000), Some(false));
+    assert!(!ready_today("", 10));
+    // A point today is used again: one a day.
+    assert!(ready_today("10 pending\n10 ready\n", 86409));
+    assert!(!ready_today("10 ready\n", 86410));
+    // Refused (System Protection was off), then turned on: the next removal asks again at once and goes ahead.
+    assert!(!ready_today("10 pending\n10 refused 1058\n", 11));
+    assert!(ready_today("10 pending\n10 refused 1058\n20 pending\n20 ready\n", 21));
+    // A try a crash cut short, a clock that went back, a damaged line: ask again.
+    assert!(!ready_today("10 pending\n", 12));
+    assert!(!ready_today("10 ready\n", 2));
+    assert!(!ready_today("partial", 100000));
 }
 
 fn getrandom(b: &mut [u8]) -> Result<(), ()> {

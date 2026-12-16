@@ -2664,7 +2664,7 @@ impl App {
         // Updates goes through this same loop: drawn by a loop of its own, rustc 1.99's LLVM crashed on it in release
         // builds ("SmallVector unable to grow").
         rows.push((10, "Restore point", vec!["Off", "Before removing"], pr.point as u8,
-            "Asks Windows at most once in 24 hours. Needs administrator rights. Windows may reuse a recent point. If it cannot confirm one, removal stops.".into()));
+            "At most one in 24 hours. Needs administrator rights. Windows may reuse a recent point. If it cannot confirm one, that removal stops, and the next one asks again.".into()));
         rows.push((9, "Updates", vec!["Once a day", "Only when I ask"], pr.updates, self.update_words()));
         // Narrow: the names only as wide as the longest needs, so the choices have room.
         let widest = rows.iter().map(|r| self.cv.width(F::Semi, r.1)).max().unwrap_or(0) + self.p(20.0);
