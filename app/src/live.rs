@@ -12,6 +12,7 @@ use std::{
 };
 
 pub enum Ask {
+    Extensions,
     List,
     /// These, one after the other; quietly where they allow it if there are several.
     /// The programs, and how quiet their uninstallers are: never (0), for several (1), whenever they can (2).
@@ -190,6 +191,7 @@ fn one_line_each(mut v: Vec<Past>) -> Vec<Past> {
 }
 
 pub enum News {
+    Extensions(Vec<crate::extensions::Extension>),
     /// A list went into the box, or why it didn't: in words.
     Dropped(String),
     Listed(Vec<Program>),
@@ -639,6 +641,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                 continue;
             }
             match a {
+                Ask::Extensions => send(News::Extensions(crate::extensions::list())),
                 Ask::List => {
                     later.arrived();
                     if !counted.is_empty() { known = std::mem::take(&mut all).into_iter().zip(counted.iter().copied()).collect(); }

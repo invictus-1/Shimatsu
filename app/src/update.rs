@@ -39,10 +39,10 @@ pub fn parse(v: &str) -> (u64, u64, u64) {
 // ---- a little JSON, only as much as GitHub's answer needs ----
 
 #[derive(Debug, PartialEq)]
-enum J { Null, Bool, Num(f64), Str(String), List(Vec<J>), Map(Vec<(String, J)>) }
+pub(crate) enum J { Null, Bool, Num(f64), Str(String), List(Vec<J>), Map(Vec<(String, J)>) }
 impl J {
-    fn get(&self, k: &str) -> Option<&J> { if let J::Map(m) = self { m.iter().find(|(n, _)| n == k).map(|(_, v)| v) } else { None } }
-    fn str(&self, k: &str) -> Option<&str> { if let Some(J::Str(s)) = self.get(k) { Some(s) } else { None } }
+    pub(crate) fn get(&self, k: &str) -> Option<&J> { if let J::Map(m) = self { m.iter().find(|(n, _)| n == k).map(|(_, v)| v) } else { None } }
+    pub(crate) fn str(&self, k: &str) -> Option<&str> { if let Some(J::Str(s)) = self.get(k) { Some(s) } else { None } }
 }
 struct Reader<'a> { b: &'a [u8], i: usize, depth: usize }
 impl Reader<'_> {
@@ -114,7 +114,7 @@ impl Reader<'_> {
         Some(J::Str(String::from_utf16_lossy(&out)))
     }
 }
-fn json(b: &[u8]) -> Option<J> { let mut r = Reader { b, i: 0, depth: 0 }; let v = r.value()?; r.ws(); (r.i == b.len()).then_some(v) }
+pub(crate) fn json(b: &[u8]) -> Option<J> { let mut r = Reader { b, i: 0, depth: 0 }; let v = r.value()?; r.ws(); (r.i == b.len()).then_some(v) }
 
 /// GitHub's answer about the newest release.
 pub fn release_of(b: &[u8]) -> Option<Release> {

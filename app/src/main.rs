@@ -7,6 +7,7 @@
 mod access;
 mod art;
 mod demo;
+mod extensions;
 mod gfx;
 mod icons;
 mod live;
@@ -602,6 +603,9 @@ fn shots(dir: PathBuf) {
         a.render();
         a.scroll = a.room;
         snap(&mut a, &format!("about-{i}"));
+        a.act(Act::Extensions);
+        snap(&mut a, &format!("extensions-{i}"));
+        a.act(Act::Extensions);
         a.act(Act::Legal(true));
         snap(&mut a, &format!("licences-{i}"));
     }

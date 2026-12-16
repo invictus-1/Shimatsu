@@ -66,7 +66,7 @@ pub enum Act {
     /// The problem log: show it (0), back to Settings (1), copy the report (2), delete all (3), keep a list (4) or not (5).
     Problems(u8),
     /// The licences, shown or closed again. And Shimatsu's page on the web.
-    Legal(bool), Web,
+    Legal(bool), Web, Extensions, Manage(usize),
     /// Asks GitHub for a newer Shimatsu now. Downloads it and opens its setup, or for the portable one its page.
     Check, Install,
     /// Deletes a line of History from the box for good, or all of them: asks first. Then the answer.
@@ -207,6 +207,8 @@ pub struct App {
     pub live: Option<Live>,
     pub real: Vec<shimatsu_list::Program>,
     pub loading: bool,
+    addons: Option<Vec<crate::extensions::Extension>>,
+    addon_status: String,
     /// The rows are the list kept from last time, shown until the fresh one comes. Nothing can be removed by them.
     pub kept: bool,
     /// What "Check for updates" came to, while this window is open.
@@ -370,7 +372,7 @@ impl App {
             turned_off: [false; 2], start: 0, room: 0.0, scroll: 0.0, queue: vec![], going: None, removed: 0, stopping: false,
             hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, keyboard: None, labels: vec![], details: None, detail_offset: 0.0, detail_room: 0.0, detail_of: None, wrapping_details: false, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
-            live: None, real: vec![], loading: false, kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
+            live: None, real: vec![], loading: false, addons: None, addon_status: String::new(), kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
             witems: vec![], wsel: None, fresh: vec![], narrow: false, side: false, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
         }
     }
@@ -399,6 +401,10 @@ impl App {
             };
             if moved { self.keyboard = None; self.hits.clear(); self.press = None; self.menu = None; }
             match n {
+                News::Extensions(items) => if self.addons.is_some() {
+                    self.addon_status = if items.is_empty() { "No extensions found in standard profiles.".into() } else { String::new() };
+                    self.addons = Some(items);
+                }
                 News::Kept(all) => {
                     self.progs = all.iter().enumerate().map(|(i, p)| prog_of(i, p)).collect();
                     self.real = all;
@@ -681,6 +687,7 @@ impl App {
                 if p != self.page { self.notice = None; self.fresh.clear(); self.side = false; self.page_at = Some(std::time::Instant::now()); }
                 self.problems = None;
                 self.legal = None;
+                self.addons = None;
                 self.page = p; self.scroll = 0.0; self.finding = false; self.find.clear();
                 // Something else may have changed it meanwhile.
                 if p == Page::Startup { self.ask(Ask::Startup); }
@@ -825,6 +832,25 @@ impl App {
                 }
             }
             Act::Legal(on) => { self.legal = on.then(|| (0, vec![])); self.scroll = 0.0; }
+            Act::Extensions => {
+                self.scroll = 0.0;
+                if self.addons.take().is_none() {
+                    self.addon_status.clear();
+                    if self.is_live() {
+                        self.addons = Some(vec![]);
+                        self.addon_status = "Reading extension details…".into();
+                        self.ask(Ask::Extensions);
+                    } else { self.addons = Some(vec![crate::extensions::sample()]); }
+                }
+            }
+            Act::Manage(i) => {
+                if let Some(e) = self.addons.as_ref().and_then(|v| v.get(i)) {
+                    self.addon_status = if !self.is_live() { "Demo only. No browser opened.".into() }
+                        else if e.open() { format!("Check the profile in {:?} before making changes.", e.browser) }
+                        else { format!("Open {} in {:?} to manage extensions.", e.browser.page(), e.browser) };
+                    self.scroll = 0.0;
+                }
+            }
             Act::Web => self.after.push(After::Web),
             Act::Check => {
                 if !self.is_live() { self.notice = Some("This is a demo: Shimatsu doesn't go online.".into()); return; }
@@ -1226,6 +1252,7 @@ impl App {
             Page::Watch => self.watch(main),
             Page::History => self.history_page(main),
             Page::Startup => self.startup(main),
+            Page::Settings if self.addons.is_some() => self.extensions(main),
             Page::Settings if self.problems.is_some() => self.problems_page(main),
             Page::Settings if self.legal.is_some() => self.legal_page(main),
             Page::Settings => self.settings(main),
@@ -2539,6 +2566,31 @@ impl App {
 
     // ---- Settings ----
 
+    fn extensions(&mut self, main: R) {
+        let t = self.t();
+        let (x, w) = (main.x + self.p(PAD), (main.w - self.p(PAD * 2.0)).min(self.p(820.0)));
+        let mut y = main.y + self.p(18.0) - self.p(self.scroll);
+        self.button(x, y, true, false, None, "Back to Settings", Act::Extensions);
+        y += self.p(48.0);
+        self.cv.text(F::Title, R::new(x, y, w, self.p(30.0)), t.ink, "Browser extensions");
+        y += self.p(40.0);
+        y += self.para(x, y, w, "Your browser handles changes. Check the profile there first. Firefox opens its current profile. Sizes include old versions still on disk.", F::Body, t.muted, 1.45);
+        y += self.para(x, y, w, &self.addon_status.clone(), F::Body, t.accent_ink, 1.45) + self.p(16.0);
+        let items = self.addons.take().unwrap_or_default();
+        for (i, e) in items.iter().enumerate() {
+            self.sep(x, y, w);
+            let b = self.button_w(true, false, false, "Manage");
+            let col = w - b - self.p(14.0);
+            self.cv.text(F::Semi, R::new(x, y+self.p(10.0), col, self.p(23.0)), t.ink, &e.name);
+            let detail = format!("{:?} · {} · {}", e.browser, e.profile, e.bytes.map_or_else(|| "Size unknown".into(), size));
+            self.cv.text(F::Body, R::new(x, y+self.p(34.0), col, self.p(23.0)), t.muted, &detail);
+            self.button(x + w - b, y + self.p(16.0), true, false, None, "Manage", Act::Manage(i));
+            self.labels.push((Act::Manage(i), format!("Manage {}, {detail}", e.name)));
+            y += self.p(66.0);
+        }
+        self.addons = Some(items);
+        self.ends(y + self.p(12.0), main.bottom());
+    }
     fn settings(&mut self, main: R) {
         let t = self.t();
         let (x0, w) = (main.x + self.p(PAD), main.w - self.p(PAD * 2.0));
@@ -2628,6 +2680,10 @@ impl App {
         y = self.updates_row(x0, w, lw, y);
         self.sep(main.x, y, main.w);
         let rh = self.p(52.0);
+        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "Browser extensions");
+        self.button(x0 + lw + self.p(10.0), y + self.p(11.0), true, false, None, "Read extension details", Act::Extensions);
+        y += rh;
+        self.sep(main.x, y, main.w);
         self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "Problems");
         let b = self.button(x0 + lw + self.p(10.0), y + (rh - self.p(30.0)) / 2, true, false, None, "Show the list", Act::Problems(0));
         self.cv.text(F::Body, R::new(x0 + lw + self.p(22.0) + b, y, w - lw - self.p(22.0) - b, rh), t.muted, "What went wrong in Shimatsu, without names. It stays on this PC.");
