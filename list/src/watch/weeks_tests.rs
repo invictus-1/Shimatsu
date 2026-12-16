@@ -326,7 +326,7 @@ impl Sim {
     fn journal(&mut self) -> Log {
         // Now and then it forgot something.
         if self.d.yes(5) { let t = self.win(); let cut = t - self.d.n(1200) * SECOND; self.live.retain(|_, f| f.0 >= cut); self.whole = cut; self.say("the journal forgot".into()); }
-        let mut t = format!("drive {} 1 1 {}\n", &self.room[..1], self.whole);
+        let mut t = crate::watch::journal::line(&self.room, self.whole);
         for (id, (w, f)) in &self.live { t += &format!("{id:x} {w:x} {f}\n"); }
         let l = Log::parse(&t);
         assert_eq!(l.kept(), self.live.len());

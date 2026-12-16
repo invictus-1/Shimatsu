@@ -11,7 +11,7 @@ static GO: AtomicBool = AtomicBool::new(false);
 fn line(p: &Program, t: &Takes) -> String {
     let home = p.home.as_ref().map(|h| show(h)).unwrap_or_default();
     let id = match &p.from { From::Store(f, _) => f.clone(), _ => p.keys.iter().map(|k| k.rsplit(|&c| c == 92).next().map(show).unwrap()).collect::<Vec<_>>().join("+") };
-    let from = match &p.from { From::Setup => "setup", From::Msi(_) => "msi", From::Steam(_) => "steam", From::Store(..) => "store" };
+    let from = match &p.from { From::Setup => "setup", From::Msi(_) => "msi", From::Steam(_) => "steam", From::Store(..) => "store", From::Managed(..) => "package" };
     let takes = match t { Takes::Counted(a, b) => format!("counted {} {} files {} shut, data {}", a.bytes, a.files, a.shut, b.bytes), Takes::Says(n) => format!("says {n}"), Takes::Unknown => "unknown".into() };
     format!("{id}\t{}\t{from}\t{:?}\t{:?}\t{:?}\t{}\t{}\t{:?}{}\t{}\t{}{}\t{:?}\t{takes}", p.name, p.hidden, p.role, p.broken, p.maker, p.version, p.day, if p.about { "~" } else { "" }, p.only_me, home, if p.told { "" } else { " ?" }, p.used)
 }

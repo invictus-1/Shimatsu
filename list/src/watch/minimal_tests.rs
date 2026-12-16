@@ -30,7 +30,7 @@ fn a_folder_called_like_it_that_another_installed_program_lives_in() {
     let r = Room::new("beside");
     let new = [r.file(r"Tako\Tako312\tako.dll", "x"), r.file(r"Tako\Tako313\tako.dll", "x")];
     let now = always::windows_now();
-    let log = Log::parse(&format!("drive {} 1 1 0\n{}", &new[0][..1], new.iter().map(|f| format!("{:x} {now:x} 2\n", weeks::number(f))).collect::<String>()));
+    let log = Log::parse(&format!("{}{}", crate::watch::journal::line(&new[0], 0), new.iter().map(|f| format!("{:x} {now:x} 2\n", weeks::number(f))).collect::<String>()));
     let (a, b) = (program("Tako 3.12 (64-bit)", "Tako312", &r.at(r"Tako\Tako312")), program("Tako 3.13 (64-bit)", "Tako313", &r.at(r"Tako\Tako313")));
     let old = Record { start: 1, end: 2, auto: Auto::Seen, keys: vec![show(&a.keys[0])], file: "1-0.txt".into(), entries: vec![entry(What::Dir, &r.at("Tako")), entry(What::Dir, &r.at(r"Tako\Tako312"))], ..Record::default() };
     let mut before = Books::default().with([&a, &b].map(|p| (show(&p.keys[0]), "1".to_string())).into(), crate::find::scan::tasks().into_iter().map(|t| t.0).collect());

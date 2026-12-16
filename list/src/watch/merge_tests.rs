@@ -258,8 +258,9 @@ fn ticked(p: &Program, rec: Option<&Record>, what: &Path) -> Option<(bool, Strin
     crate::find::find_with(&Who::light(p), &[], &crate::find::Scan::default(), &t, rec).into_iter()
         .find(|f| matches!(&f.thing, crate::find::Thing::Path(q) if show(q).eq_ignore_ascii_case(&what.to_string_lossy()))).map(|f| (f.ticked, f.says))
 }
-/// An ordinary program: what its uninstaller left in its folder is ticked, with a list and without. Saves made before the
-/// look aren't. The tests in homes_tests.rs take the program's entries away, and then nothing with a list is ever ticked.
+/// An ordinary program: what its uninstaller left in its folder. base.dat could be anything, so since round 2 the folder
+/// stays unticked and says why, with a list and without (automatic watching can't prove it came with the setup).
+/// Saves made before the look are never ticked. The tests in homes_tests.rs take the program's entries away.
 #[test]
 fn what_an_ordinary_uninstaller_leaves_is_ticked() {
     for mine in [None, Some("slot1.sav"), Some("wallet.dat")] {
@@ -272,7 +273,11 @@ fn what_an_ordinary_uninstaller_leaves_is_ticked() {
         let p = program("Lantern", "L", Some(&home));
         let r = records(&books(t, vec![]), &[entry("L", windows_now())], &log, std::slice::from_ref(&p), &told(vec![setup(r"C:\x\lantern-setup.exe", t)]), &[]).0;
         std::fs::remove_file(home.join("lantern.exe")).unwrap();
-        for rec in [None, Some(&r[0])] { let s = ticked(&p, rec, &home).unwrap(); assert_eq!(s.0, mine.is_none(), "{mine:?}, list: {}: {}", rec.is_some(), s.1); }
+        for rec in [None, Some(&r[0])] {
+            let s = ticked(&p, rec, &home).unwrap();
+            assert!(!s.0, "{mine:?}, list: {}: {}", rec.is_some(), s.1);
+            assert!(mine.is_some() || s.1.contains("can't tell what some of its files are"), "list: {}: {}", rec.is_some(), s.1);
+        }
     }
 }
 /// A package that doesn't say where it lives: its folder is only known from its list. Another program was put in there since.

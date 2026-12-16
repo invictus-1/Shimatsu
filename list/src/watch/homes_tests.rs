@@ -79,7 +79,7 @@ fn a_renamed_folder_is_not_new() {
     file(home.join("lantern.exe"), "x");
     { use std::os::windows::fs::FileTimesExt; std::fs::File::options().write(true).open(home.join("old.ini")).unwrap().set_times(std::fs::FileTimes::new().set_created(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))).unwrap(); }
     let now = windows_now();
-    let log = Log::parse(&format!("drive {} 1 1 0\n{:x} {now:x} 1\n{:x} {now:x} 2", &home.to_string_lossy()[..1], number(&home), number(&home.join("lantern.exe"))));
+    let log = Log::parse(&format!("{}{:x} {now:x} 1\n{:x} {now:x} 2", crate::watch::journal::line(&home.to_string_lossy(), 0), number(&home), number(&home.join("lantern.exe"))));
     assert!(std::fs::metadata(home.join("old.ini")).unwrap().creation_time() < now + SECOND);
     let p = program("Lantern", "T3", &home.to_string_lossy(), true);
     let r = once(books(now - SECOND, vec![]), &log, &p, Told { setups: vec![Process { id: 1, parent: 0, name: "setup.exe".into(), since: now, file: "setup.exe".into(), wrote: 0 }], ..Told::default() }, &[]);
@@ -98,7 +98,7 @@ fn what_the_person_made_before_an_update() {
     let key = show(&p.keys[0]);
     let old = Record { start: 1, end: 2, auto: Auto::Seen, keys: vec![key.clone()], entries: vec![Entry { what: What::Dir, path: home.to_string_lossy().into(), new: true, sure: Sure::Certain, why: String::new(), mark: 0 }], file: "1-0.txt".into(), ..Record::default() };
     p.version = "3".into();
-    let log = Log::parse(&format!("drive {} 1 1 0\n{:x} {now:x} 2\n{:x} {now:x} 2", &home.to_string_lossy()[..1], number(&home.join("lantern.exe")), number(&home.join(r"projects\mine.kra"))));
+    let log = Log::parse(&format!("{}{:x} {now:x} 2\n{:x} {now:x} 2", crate::watch::journal::line(&home.to_string_lossy(), 0), number(&home.join("lantern.exe")), number(&home.join(r"projects\mine.kra"))));
     let r = once(books(now - SECOND, vec![(key, "2".into())]), &log, &p, Told { setups: vec![Process { id: 1, parent: 0, name: "setup.exe".into(), since: now - SECOND, file: "setup.exe".into(), wrote: 0 }], ..Told::default() }, &[old]);
     assert_eq!(r.adds, "1-0.txt");
     assert_eq!(sure(&r, "lantern.exe"), Some(Sure::Certain));

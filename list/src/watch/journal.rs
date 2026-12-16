@@ -34,6 +34,14 @@ fn about(h: &Open) -> Option<About> {
     (unsafe { DeviceIoControl(h.0, QUERY, null(), 0, &mut a as *mut _ as _, size_of::<About>() as u32, &mut n, null_mut()) } != 0).then_some(a)
 }
 
+/// For tests: this drive's line as its journal is now, so made-up file numbers are read against the real journal.
+#[cfg(test)]
+pub fn line(drive: &str, whole: u64) -> String {
+    let c = drive.chars().next().unwrap().to_ascii_uppercase();
+    let a = open(c).and_then(|h| about(&h)).expect("the test drive keeps a journal");
+    format!("drive {c} {} {} {whole}\n", a.id, a.next)
+}
+
 /// Something made or moved since then that is still there.
 #[derive(Clone, Debug)]
 pub struct Made { pub path: String, pub folder: bool, pub when: u64, /// Not made, only moved or renamed.
