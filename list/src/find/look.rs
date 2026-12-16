@@ -56,6 +56,8 @@ pub struct Look {
     pub count: [u64; 6],
     /// A file inside names the program's folder.
     pub mentions: bool,
+    /// Some contents could not be classified. Never offer the whole tree automatically.
+    pub incomplete: bool,
     /// Every file, with its kind, its size and whether it names the program's folder itself, if it was asked for (`strict`). At most a few thousand.
     pub list: Vec<(PathBuf, Cat, u64, bool)>,
 }
@@ -92,18 +94,20 @@ pub fn look(path: &[u16], who: &Who, strict: bool) -> Option<Look> {
         }
         if strict && l.list.len() < 5000 { l.list.push((p.to_path_buf(), c, m.len(), names)); }
     };
+    if m.file_attributes() & 0x400 != 0 { return None; }
     if m.is_file() { one(&top, &top.file_name()?.to_string_lossy(), &m, &mut l); return Some(l); }
     if !m.is_dir() || m.file_type().is_symlink() { return None; }
     let mut todo = vec![(top.clone(), String::new())];
     let mut seen = 0;
     while let Some((d, rel)) = todo.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
+        let Ok(rd) = std::fs::read_dir(&d) else { l.incomplete = true; continue };
+        for entry in rd {
+            let Ok(e) = entry else { l.incomplete = true; continue };
             seen += 1;
-            if seen > 200_000 { return Some(l); }
-            let Ok(m) = e.metadata() else { continue };
+            if seen > 200_000 { l.incomplete = true; return Some(l); }
+            let Ok(m) = e.metadata() else { l.incomplete = true; continue };
             let r = if rel.is_empty() { e.file_name().to_string_lossy().into_owned() } else { format!("{rel}\\{}", e.file_name().to_string_lossy()) };
-            if m.file_type().is_symlink() { continue; }
+            if m.file_attributes() & 0x400 != 0 { l.incomplete = true; continue; }
             if m.is_dir() { todo.push((e.path(), r)); } else { one(&e.path(), &r, &m, &mut l); }
         }
     }

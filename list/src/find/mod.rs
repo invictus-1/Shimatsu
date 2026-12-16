@@ -194,7 +194,7 @@ impl<'a> Out<'a> {
                 n += 1;
                 let Ok((f, m)) = f.and_then(|f| f.metadata().map(|m| (f, m))) else { blind = true; break };
                 if n > 200_000 { blind = true; break; }
-                if m.file_type().is_symlink() { continue; }
+                if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 { blind = true; break; }
                 let fp = d.join(f.file_name());
                 if m.is_dir() { todo.push(fp); continue; }
                 // "Not sure" in the list is no better than not in it.
@@ -325,7 +325,7 @@ impl<'a> Out<'a> {
             if n(c) > 0 { parts.push(many(n(c), one, more)); }
         }
         let holds = match parts.len() { 0 => "nothing".to_string(), 1 => parts[0].clone(), k => format!("{} and {}", parts[..k - 1].join(", "), parts[k - 1]) };
-        let mine = if n(Cat::Personal) == 0 && n(Cat::Other) == 0 && spot == Spot::Personal { ", and nothing that looks like yours" } else { "" };
+        let mine = if !l.incomplete && n(Cat::Personal) == 0 && n(Cat::Other) == 0 && spot == Spot::Personal { ", and nothing that looks like yours" } else { "" };
         let what = format!("{}{made}. It holds {holds}{}{mine}", if place.is_empty() { "This folder".to_string() } else { format!("This folder in {place}") }, if l.files > 0 { format!(" ({})", bytes(l.bytes)) } else { String::new() });
         let personal = n(Cat::Personal) > 0;
         let kind = match &proof {
@@ -351,18 +351,35 @@ impl<'a> Out<'a> {
         }
         // Your own files inside the program's folder.
         let what = if personal && matches!(proof, Proof::Home) { format!("{what}. Look at them before it goes") } else { what };
-        // Outside its own folder, a file that could be anything could be the only copy of something.
-        let odd = !matches!(proof, Proof::Home) && spot != Spot::Temp && !(spot == Spot::Programs && n(Cat::Program) > 0) && n(Cat::Other) > 0 && !came;
+        // A drawing or database can be the only copy even next to the program itself.
+        let odd = n(Cat::Other) > 0 && !came;
         let before = self.v.len();
         self.add(Thing::Path(path), kind, proof, what, (l.bytes, l.files), rival);
         if let Some(f) = self.v.get_mut(before) {
             if odd && f.ticked { f.says += " Shimatsu can't tell what some of its files are, and they could be yours, so it isn't ticked."; }
-            if personal || odd { f.ticked = false; }
+            if l.incomplete { f.says += " Some contents could not be checked. The folder stays unticked."; }
+            if personal || odd || l.incomplete {
+                f.ticked = false;
+                if f.group == Group::Certain { f.group = if personal { Group::Yours } else { Group::Probably }; }
+            }
         }
     }
 
     /// Which program a text that names files is about: ours, another, or none. The deepest folder wins: a game inside Steam's folder is the game's.
     fn whose(&self, text: &str) -> Option<Result<(), &'a Who>> {
+        // Separate values can have different owners. A longer path in one cannot
+        // overrule a second program in another. Retain longest-match within a path.
+        if text.contains('|') {
+            let mut result = None;
+            for part in text.split('|').filter(|p| !p.is_empty()) {
+                match self.whose(part) {
+                    rival @ Some(Err(_)) => return rival,
+                    Some(Ok(())) => result = Some(Ok(())),
+                    None => {}
+                }
+            }
+            return result;
+        }
         let mine = self.who.depth(text);
         let others: &'a [Who] = self.others;
         let theirs = others.iter().map(|o| (o.depth(text), o)).max_by_key(|x| x.0);
@@ -481,8 +498,8 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
         let maker = !m.is_empty() && who.maker_named(m);
         if !m.is_empty() && !maker { continue; }
         let rival = others.iter().find(|x| x.named(n) && (m.is_empty() || x.maker_named(m)));
-        let (text, values) = key_text(k);
-        let rival = rival.or(if let Some(Err(o)) = o.whose(&text) { Some(o) } else { None });
+        let Some((text, values)) = key_text(k) else { continue };
+        if matches!(o.whose(&text), Some(Err(_))) { continue; }
         let proof = if who.depth(&text) > 0 { Proof::Points } else if maker { Proof::Hints { maker, day: false } } else { Proof::Name };
         o.add(Thing::Key(k.clone()), Kind::Settings, proof, format!("A key in the registry with {}", many(values as u64, "value", "values")), (0, 0), rival);
     }
@@ -491,7 +508,7 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
     let mut runs = vec![];
     let ours = who.references(others);
     for r in &s.refs {
-        if !ours(&r.text) { continue; }
+        if !ours(&r.text) || r.text.contains('|') && !o.ours(&r.text) { continue; }
         let proof = if r.what == What::Run { match o.starts(&r.text) { None => continue, Some(true) => Proof::Points, Some(false) => Proof::Hints { maker: false, day: false } } } else { Proof::Points };
         let f = file_in(&r.text, &who.homes);
         let (kind, what) = match r.what {
@@ -581,19 +598,22 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
 }
 
 /// Everything written in a key and the keys inside it, in capitals, and how many values that was. Not endless.
-fn key_text(k: &[u16]) -> (String, usize) {
+fn key_text(k: &[u16]) -> Option<(String, usize)> {
     let (mut t, mut n) = (String::new(), 0);
     let mut todo = vec![(k.to_vec(), 0)];
     while let Some((p, depth)) = todo.pop() {
-        let Ok(key) = Key::open(None, &p, READ, false) else { continue };
-        for v in key.values().unwrap_or_default() {
+        let key = Key::open(None, &p, READ, false).ok()?;
+        for v in key.values().ok()? {
             n += 1;
             if matches!(v.kind, 1 | 2 | 7) { t += &shimatsu_core::here::expand(&String::from_utf16_lossy(&shimatsu_core::reg::u16s(&v.data)).replace('\0', "|")).to_uppercase(); t.push('|'); }
-            if n > 3000 { return (t, n); }
+            if n > 3000 { return None; }
         }
-        if depth < 6 { for c in key.children().unwrap_or_default() { todo.push((join(&p, &c), depth + 1)); } }
+        for c in key.children().ok()? {
+            if depth >= 6 || todo.len() >= 3000 { return None; }
+            todo.push((join(&p, &c), depth + 1));
+        }
     }
-    (t, n)
+    Some((t, n))
 }
 
 impl<'a> Out<'a> {
@@ -655,8 +675,11 @@ impl<'a> Out<'a> {
                         (Thing::Service(n.clone()), Kind::Background, format!("A Windows service called {n}")) }
                     else if low.contains(r"\currentversion\uninstall\") { (Thing::Key(k), Kind::Program, "Its entry in Windows' list of programs".into()) }
                     // Another program wrote itself in there since.
-                    else if matches!(self.whose(&key_text(&k).0), Some(Err(_))) { continue; }
-                    else { let (_, n) = key_text(&k); (Thing::Key(k), Kind::Settings, format!("A key in the registry with {}", many(n as u64, "value", "values"))) }
+                    else {
+                        let Some((text, n)) = key_text(&k) else { continue };
+                        if matches!(self.whose(&text), Some(Err(_))) { continue; }
+                        (Thing::Key(k), Kind::Settings, format!("A key in the registry with {}", many(n as u64, "value", "values")))
+                    }
                 }
                 watch::What::Value => {
                     let Some((k, n)) = e.path.split_once('|') else { continue };

@@ -140,6 +140,29 @@ fn nothing_in_documents_is_said_to_come_with_it_without_proof() {
         assert!(o.v[0].says.contains("among your own files") && !o.v[0].says.contains("came with the program"), "{}", o.v[0].says);
     }
 }
+#[test]
+fn a_picture_or_unknown_file_in_the_home_is_not_automatic() {
+    let (me, t) = (who("Lantern", "Lantern", None), world());
+    for name in ["portrait.png", "only-copy.dat", "novel.md", "sheets.csv", "diary.txt", "budget.xlsx"] {
+        let mut o = Out { who: &me, others: &[], t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false };
+        let mut l = Look { files: 2, ..Look::default() };
+        l.count[Cat::Program as usize] = 1;
+        l.count[look::cat(name, false) as usize] += 1;
+        o.folder(w(r"Q:\Tools\Lantern"), Spot::Programs, "", Proof::Home, &l, None);
+        assert!(!o.v[0].ticked, "{name} {:?}", o.v[0]);
+    }
+}
+
+#[test]
+fn a_second_owner_in_a_different_value_matters_even_with_a_short_home() {
+    let me = who("Lantern", "Lantern", Some(Path::new(r"Q:\TOOLS\LANTERN")));
+    let others = [who("Kite", "Kite", Some(Path::new(r"Q:\KITE")))];
+    let t = world();
+    let o = Out { who: &me, others: &others, t: &t, v: vec![], seen: HashSet::new(), rec: None, idx: HashMap::new(), several: false };
+    assert!(!o.ours(r"Q:\TOOLS\LANTERN\A.EXE|Q:\KITE\B.EXE|"));
+    assert!(o.ours(r"Q:\TOOLS\LANTERN\A.EXE|Q:\TOOLS\LANTERN\B.EXE|"));
+}
+
 /// A file Shimatsu can't place isn't said to be none of yours in the same breath.
 #[test]
 fn nothing_of_yours_is_only_said_when_every_file_is_known() {
