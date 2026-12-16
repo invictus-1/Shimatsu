@@ -413,7 +413,7 @@ fn at_300_percent_nothing_runs_off_or_onto_something() {
         assert!(r.w > a.cv.w / 2);
         // The filters are on the title's line, not over the title.
         let f = a.hits.iter().filter(|x| matches!(x.1, Act::Filter(_))).map(|x| x.0).collect::<Vec<_>>();
-        assert!(f.len() == 5 && f.iter().all(|r| r.x > a.p(PAD + 80.0) + a.p(RAIL)));
+        assert!(f.len() == FILTERS.len() && f.iter().all(|r| r.x > a.p(PAD + 80.0) + a.p(RAIL)), "{:?}", f.iter().map(|r| r.x).collect::<Vec<_>>());
         a.act(Act::Pick(i));
         a.render();
         assert!(a.side && inside(&a) && a.spot(Act::Side(false)).is_some() && a.spot(Act::UninstallOne).is_some());

@@ -216,6 +216,7 @@ fn load_text(a: &mut App, text: &str, rect: &mut Option<R>, max: &mut bool) {
     for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
         match k {
             "theme" => a.theme = THEMES.iter().position(|t| t.id == v).unwrap_or(0),
+            "hidden" if v.len() == 16 => if let Ok(id) = u64::from_str_radix(v, 16) { a.hidden.insert(id); },
             "max" => *max = v == "1",
             "rect" => { if let Some(n) = v.split(',').map(|n| n.parse::<i32>().ok()).collect::<Option<Vec<_>>>() {
                     if n.len() == 4 && n[2] > 0 && n[3] > 0 && n[0].checked_add(n[2]).is_some() && n[1].checked_add(n[3]).is_some() {
@@ -243,7 +244,7 @@ unsafe fn save(h: HWND) {
     let (dx, dy) = (m.rcWork.left - m.rcMonitor.left, m.rcWork.top - m.rcMonitor.top);
     let min = IsIconic(h) as u8;
     let max = (p.showCmd == SW_SHOWMAXIMIZED as u32 || p.flags & WPF_RESTORETOMAXIMIZED != 0) as u8;
-    let theme = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| (!a.is_live(), THEMES[a.theme].id, a.prefs.text()))));
+    let theme = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| (!a.is_live(), THEMES[a.theme].id, a.prefs.text() + &a.hidden_text()))));
     if let Some((demo, theme, prefs)) = theme {
         let Some(f) = settings_file(demo) else { return };
         let _ = f.parent().map(std::fs::create_dir_all);
@@ -449,6 +450,7 @@ fn main() {
             windows_sys::Win32::UI::Shell::DragAcceptFiles(h, 1);
             let mut real = App::with_live(app.cv.scale, live);
             (real.theme, real.smooth, real.sys_smooth, real.prefs) = (app.theme, app.smooth, app.sys_smooth, app.prefs);
+            real.hidden = app.hidden;
             real.tidy();
             real.daily();
             if ended { real.notice = Some("Last time, Shimatsu ended without closing. Settings has more, under Problems.".into()); }
@@ -512,6 +514,12 @@ fn shots(dir: PathBuf) {
         let mut a = fresh(i);
         snap(&mut a, &format!("main-{}", t.id));
         if i < 2 { if let Some((x, y)) = a.spot(Act::Pick(3)) { a.right_click(x, y); snap(&mut a, &format!("menu-{}", t.id)); a.act(Act::MenuClose); } }
+        if i < 2 {
+            let mut hidden = fresh(i);
+            hidden.act(Act::Visibility(hidden.sel));
+            hidden.act(Act::Filter(5));
+            snap(&mut hidden, &format!("hidden-{}", t.id));
+        }
         // Every page in the first two themes, and the leftovers in all, because they use every kind's colour.
         a.act(Act::Page(Page::Leftovers));
         snap(&mut a, &format!("left-{}", t.id));

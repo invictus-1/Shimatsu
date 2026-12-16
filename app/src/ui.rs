@@ -26,7 +26,8 @@ pub const PAGES: [(Page, &str, &str); 6] = [(Page::Programs, "Programs", ic::GRI
 
 const HINT: &str = "Undo can't bring back what a program's own uninstaller deleted. Install it again, and undo returns its settings.";
 /// Shown above the programs.
-pub const FILTERS: [&str; 5] = ["All", "Large", "New", "Not used lately", "Store"];
+const HIDDEN: usize = 5;
+pub const FILTERS: [&str; 6] = ["All", "Large", "New", "Not used lately", "Store", "Hidden"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -35,7 +36,7 @@ pub enum Act {
     Side(bool),
     /// Registry Editor at the place of a leftover (1) or of a watched thing (2).
     Regedit(u8),
-    Filter(usize), Pick(usize), Tick(usize), Uninstall, UninstallOne, Clear, Stop,
+    Visibility(usize), Filter(usize), Pick(usize), Tick(usize), Uninstall, UninstallOne, Clear, Stop,
     Group(usize), GroupTick(usize), Item(usize, usize), ItemTick(usize, usize), CleanUp, KeepAll,
     Undo(usize), Theme(usize), Start(usize), TakeBack, KeepIt, TurnOff(usize), Nothing,
     /// "It's still running": wait longer, or stop it and go on.
@@ -164,6 +165,7 @@ pub struct App {
     pub progs: Vec<Prog>,
     pub sel: usize,
     pub filter: usize,
+    pub hidden: std::collections::BTreeSet<u64>,
     pub find: String,
     pub finding: bool,
     pub groups: Vec<Group>,
@@ -354,7 +356,7 @@ impl App {
     pub fn new(scale: f32) -> App {
         App {
             cv: Canvas::new(scale), theme: 0, art: Art::default(), page: Page::Programs,
-            progs: demo::programs(), sel: 4, filter: 0, find: String::new(), finding: false,
+            progs: demo::programs(), sel: 4, filter: 0, hidden: Default::default(), find: String::new(), finding: false,
             groups: demo::leftovers(), item: (1, 5), cleaned: None, history: demo::history(),
             starts: [("Cobalt Player", "Cobalt Tray", 0x1f6f8b, "Starts when you sign in", true), ("Fern Backup", "Fern Backup Agent", 0x3b7d3f, "Starts when you sign in", true), ("Kite Browser", "Kite Update", 0xc8502b, "Scheduled task, every hour", true), ("Maple Notes", "Quick Note", 0xa8620e, "Starts when you sign in", false), ("Quill PDF", "Quill Quickstart", 0x8c2f39, "Starts when you sign in", true)].into_iter().map(|(program, name, color, how, on)| Start { name: name.into(), program: program.into(), color, how: how.into(), on, locked: false, entry: None }).collect(),
             turned_off: [false; 2], start: 0, room: 0.0, scroll: 0.0, queue: vec![], going: None, removed: 0, stopping: false,
@@ -396,6 +398,7 @@ impl App {
                     if self.loading { self.page_at = Some(std::time::Instant::now()); }
                     self.loading = false;
                     self.sel = 0;
+                    self.follow();
                 }
                 News::Guarded(g) => { for (p, g) in self.real.iter_mut().zip(g) { p.guarded = g; } }
                 // Read again only when nothing is going on here: otherwise it comes when the Programs page is opened again.
@@ -421,6 +424,7 @@ impl App {
                     if self.loading { self.page_at = Some(std::time::Instant::now()); }
                     self.loading = false;
                     self.sel = keep.and_then(|k| self.progs.iter().position(|p| p.name == k)).unwrap_or(0);
+                    self.follow();
                     if let Some(l) = self.wanted.take() { self.show_link(&l); }
                 }
                 News::Sized(i, b) => { if let Some(p) = self.progs.iter_mut().find(|p| p.real == Some(i)) { p.bytes = b; } }
@@ -528,10 +532,26 @@ impl App {
     // ---- what is shown ----
 
     /// The programs the filter and the find box let through.
+    // Never persist row numbers, which change on refresh. Names alone can match two versions.
+    fn identity(&self, p: &Prog) -> u64 {
+        let key = match p.real.and_then(|i| self.real.get(i)) {
+            Some(r) => match &r.from {
+                shimatsu_list::From::Store(_, family) => format!("store:{family}"),
+                shimatsu_list::From::Steam(id) => format!("steam:{id}"),
+                _ if !r.keys.is_empty() => format!("keys:{:?}", r.keys),
+                _ => format!("{}|{}|{}", p.name, p.maker, p.folder),
+            },
+            None => format!("demo:{}", p.key),
+        };
+        shimatsu_list::watch::photo::fnv(key.as_bytes())
+    }
+    fn hidden(&self, p: &Prog) -> bool { !self.hidden.is_empty() && self.hidden.contains(&self.identity(p)) }
+    pub fn hidden_text(&self) -> String { self.hidden.iter().map(|id| format!("hidden={id:016x}\n")).collect() }
     pub fn shown(&self) -> Vec<usize> {
         let f = self.find.to_lowercase();
         (0..self.progs.len()).filter(|&i| {
             let p = &self.progs[i];
+            if self.hidden(p) != (self.filter == HIDDEN) { return false; }
             let by = match self.filter { 1 => p.bytes >= 500 << 20, 2 => p.age <= 30, 3 => p.used.contains("month") || p.used == "Never", 4 => p.tag == Tag::Store, _ => true };
             by && (f.is_empty() || p.name.to_lowercase().contains(&f) || p.maker.to_lowercase().contains(&f))
         }).collect()
@@ -607,6 +627,7 @@ impl App {
         match i.and_then(|i| self.progs.iter().position(|p| p.real == Some(i))) {
             Some(i) => {
                 self.sel = i;
+                if self.hidden(&self.progs[i]) { self.filter = HIDDEN; }
                 let at = self.shown().iter().position(|&s| s == i).unwrap_or(0);
                 self.scroll = (at as f32 - 4.0).max(0.0) * 43.0;
                 self.notice = Some(format!("The shortcut belongs to {}. Press Uninstall to remove it.", self.progs[i].name));
@@ -658,10 +679,21 @@ impl App {
                 if p == Page::Watch { self.ask(Ask::Records); }
             }
             Act::Find => self.finding = self.can_find(),
-            Act::Filter(i) => { self.filter = i; self.scroll = 0.0; self.follow(); }
+            Act::Visibility(i) => {
+                if self.busy() || self.loading || !self.shown().contains(&i) { return; }
+                let id = self.identity(&self.progs[i]);
+                let show = self.hidden.remove(&id);
+                if !show { self.hidden.insert(id); }
+                self.progs[i].ticked = false;
+                self.side = false;
+                self.follow();
+                self.notice = Some(if show { "Shown in All again." } else { "Hidden from All. Find it under Hidden." }.into());
+                if self.is_live() { self.after.push(After::Save); }
+            }
+            Act::Filter(i) => { self.filter = i; self.scroll = 0.0; self.side = false; self.follow(); }
             Act::Side(on) => self.side = on && self.narrow,
             Act::Pick(i) => { self.sel = i; self.side = self.narrow; }
-            Act::Tick(i) => { if !self.busy() && Self::tickable(&self.progs[i]) { self.progs[i].ticked ^= true; } }
+            Act::Tick(i) => { if !self.busy() && self.filter != HIDDEN && self.shown().contains(&i) && Self::tickable(&self.progs[i]) { self.progs[i].ticked ^= true; } }
             Act::Clear => { for p in self.progs.iter_mut() { p.ticked = false; } }
             // Ticked ones the search or the filter hides are shown first: nothing goes that can't be seen.
             Act::Uninstall if { let s = self.shown(); self.ticked().iter().any(|i| !s.contains(i)) } => {
@@ -669,6 +701,7 @@ impl App {
                 self.notice = Some("Some ticked programs weren't shown. Here they all are: look, then press Uninstall again.".into());
             }
             Act::Uninstall => { let keys: Vec<String> = self.ticked().iter().map(|&i| self.progs[i].key.clone()).collect(); self.begin(keys); }
+            Act::UninstallOne if self.filter == HIDDEN || !self.shown().contains(&self.sel) => {}
             Act::UninstallOne => { if let Some(p) = self.progs.get(self.sel) { if Self::tickable(p) { let k = vec![p.key.clone()]; self.begin(k); } } }
             Act::Stop => { self.stopping = true; if let Some(l) = &self.live { l.stop.store(true, std::sync::atomic::Ordering::Relaxed); } }
             Act::Wait => { if matches!(self.stage, Some(Stage::Hung { .. } | Stage::Unsaved { .. })) { self.ask(Ask::Hang(true)); } }
@@ -945,7 +978,8 @@ impl App {
         match a {
             Act::Pick(i) | Act::Tick(i) if self.page == Page::Programs => {
                 let Some(p) = self.progs.get(i).cloned() else { return };
-                if Self::tickable(&p) {
+                if !self.busy() && !self.loading { items.push((if self.filter == HIDDEN { "Show in All" } else { "Hide from All" }.into(), Act::Visibility(i))); }
+                if self.filter != HIDDEN && Self::tickable(&p) {
                     items.push((format!("Uninstall {}", p.name), Act::UninstallOne));
                     items.push((if p.ticked { "Untick".into() } else { "Tick, to uninstall several".into() }, Act::Tick(i)));
                 }
@@ -1402,7 +1436,7 @@ impl App {
         for i in (0..FILTERS.len()).rev() {
             let on = self.filter == i;
             let f = if on { F::Bold } else { F::Body };
-            let fw = self.cv.width(f, FILTERS[i]) + self.p(22.0);
+            let fw = self.cv.width(f, FILTERS[i]) + self.p(if w < self.p(620.0) { 10.0 } else { 22.0 });
             fx -= fw;
             let r = R::new(fx, hy - self.p(2.0), fw, self.p(30.0));
             if on { self.cv.round(r, self.p(6.0), t.soft); } else if self.hot(Act::Filter(i)) { self.cv.round(r, self.p(6.0), t.raised); }
@@ -1509,6 +1543,9 @@ impl App {
             let label = if self.stopping { "Stopping after this one" } else { "Stop after this one" };
             let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, label, Act::Stop)]);
             self.foot_text(f, left, &format!("{} ticked", ticked.len()), &format!(", {}", size(bytes)), &format!("Removing {now}, {} of {all}", self.removed + 1));
+        } else if self.filter == HIDDEN {
+            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Back to All", Act::Filter(0))]);
+            self.foot_text(f, left, "Hidden programs", "", "Show a program in All to select it again.");
         } else if ticked.is_empty() {
             let n = self.notice.clone().unwrap_or_else(|| "Tick programs to remove several, one after the other".into());
             let left = if self.progs.is_empty() { f.right() } else { self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::SAVE), "Save the list…", Act::SaveList)]) };
@@ -1519,7 +1556,14 @@ impl App {
             let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Clear", Act::Clear), (true, Some(ic::BROOM), &label, Act::Uninstall)]);
             self.foot_text(f, left, &format!("{} ticked", ticked.len()), &format!(", {}", size(bytes)), &second);
         }
-        self.program_pane(pane);
+        if !shown.contains(&self.sel) { return; }
+        if self.filter == HIDDEN {
+            let x = pane.x + self.p(18.0);
+            let y = pane.y + self.p(20.0);
+            let p = &self.progs[self.sel];
+            self.cv.text(F::H2, R::new(x, y, pane.w - self.p(36.0), self.p(28.0)), t.ink, &p.name);
+            if !self.busy() { self.button(x, y + self.p(48.0), false, true, None, "Show in All", Act::Visibility(self.sel)); }
+        } else { self.program_pane(pane); }
     }
     /// Column positions for widths in points; -1 is the one that takes what is left.
     fn cols(&self, x: i32, w: i32, ws: &[f32]) -> Vec<(i32, i32)> {
@@ -1535,7 +1579,7 @@ impl App {
         if i == self.sel { self.cv.fill(r, t.soft); } else if self.hot(Act::Pick(i)) { self.cv.fill(r, t.raised); }
         self.hit(r, Act::Pick(i));
         let cy = r.y + self.p(43.0) / 2;
-        if p.tag == Tag::Shared {
+        if p.tag == Tag::Shared || self.filter == HIDDEN {
             let s = self.p(18.0);
             self.cv.icon(ic::LOCK, cols[0].0, cy - s / 2, s, t.muted);
         } else {
@@ -2687,6 +2731,26 @@ mod tests {
         a.stage = None;
         a.act(Act::GroupTick(0));
         assert!(!a.groups[0].items[0].ticked && !a.groups[0].items[2].ticked);
+    }
+    #[test]
+    fn hide_and_show_clear_the_tick() {
+        let mut a = App::new(1.0);
+        let i = a.sel;
+        a.act(Act::Clear);
+        a.progs[i].ticked = true;
+        a.act(Act::Visibility(i));
+        assert!(!a.shown().contains(&i) && a.ticked().is_empty());
+        a.act(Act::Filter(HIDDEN));
+        assert_eq!(a.shown(), [i]);
+        a.cv.resize(1320, 812);
+        a.progs[(i + 1) % 2].ticked = true;
+        a.render();
+        assert!(a.spot(Act::Tick(i)).is_none() && a.spot(Act::Uninstall).is_none());
+        a.act(Act::UninstallOne);
+        assert!(!a.busy());
+        a.act(Act::Visibility(i));
+        a.act(Act::Filter(0));
+        assert!(a.shown().contains(&i) && a.hidden.is_empty());
     }
     #[test]
     fn nothing_goes_that_is_not_shown() {
