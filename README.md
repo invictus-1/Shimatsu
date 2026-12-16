@@ -52,6 +52,14 @@ Shimatsu always runs the program's own uninstaller first and then looks at what 
 
 **Save the list** writes all your programs into a file, as a table for Excel or as plain text. That's handy before you set up a PC again. F5 reads the list again after you installed something.
 
+To put a program out of sight, right-click it and choose **Hide from All**. Find it under **Hidden** and choose **Show in All** to bring it back. Hiding clears its tick. Programs recognized through Scoop and Chocolatey are shown for reference. Use their own manager to remove them.
+
+Move between controls with **Tab** and **Shift+Tab**. Use **Enter** or **Space** to choose. Scroll long details with the wheel over the pane or **Ctrl+Page Up** and **Ctrl+Page Down**.
+
+Under **Settings**, **Restore point** is off until you choose it. It needs administrator rights and System Protection. Shimatsu asks Windows before removal and limits requests to one a day. If it cannot confirm the request, removal stops. A restore point has limits. Keep a separate backup of important files.
+
+Under **Browser extensions**, choose to read details when you want them. The browser handles changes. Check its active profile before making any.
+
 ### Shows what stayed behind, and why
 
 Leftovers are sorted by kind: the program itself, settings, caches, logs, things that run in the background, Windows' own notes, your own things, and things it isn't sure about. Each has a sentence about what it is and how Shimatsu knows.
@@ -60,7 +68,7 @@ A matching name alone is never enough to tick something. **Look for old leftover
 
 ### Brings it back
 
-History lists everything you cleaned up. **Undo** puts it back where it was, with the same permissions. Click a line to see what's in the box. Things kept with administrator rights appear while the administrator part runs. You can delete one line for good, or empty the whole box. Shimatsu asks before it does either.
+History lists everything you cleaned up. **Undo** puts it back where it was, with the same permissions. Click a line to see what's in the box. History remembers the last complete list from the administrator part. If it needs to refresh that list, review the new entries before continuing. You can delete one line for good, or empty the whole box. Shimatsu asks before it does either.
 
 ![History, with one line open and the question before deleting it for good](docs/history.png)
 
