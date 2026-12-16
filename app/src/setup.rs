@@ -49,6 +49,31 @@ const BUSY: u32 = 4;
 const BLOCKED: u32 = 5;
 const LIST: u32 = 6;
 const BOX: u32 = 7;
+const UNSAFE_PATH: u32 = 8;
+
+fn plain(dir: &Path) -> bool {
+    dir.is_absolute() && matches!(shimatsu_core::files::walk(&w(&dir.to_string_lossy()), false), Ok(_) | Err(shimatsu_core::No::Gone))
+}
+fn plain_data() -> bool {
+    let own = PathBuf::from(show(&live::own_box()));
+    plain(&own) && plain(&own.with_file_name("Problems")) && plain(&own.with_file_name("List"))
+        && plain(&own.with_file_name("Watched"))
+}
+fn locations(exe: &Path) -> bool {
+    exe.parent().is_some_and(plain) && links().iter().flatten().all(|p| p.parent().is_some_and(plain))
+}
+fn ours(name: &str) -> bool {
+    matches!(name, "shimatsu.exe" | "shimatsu.new.exe") ||
+        name.strip_prefix("shimatsu.old").and_then(|s| s.strip_suffix(".exe"))
+            .is_some_and(|s| s.parse::<u32>().is_ok_and(|n| n > 0 && n.to_string() == s))
+}
+
+#[test]
+fn only_exact_setup_names() {
+    for s in ["shimatsu.exe", "shimatsu.new.exe", "shimatsu.old5.exe"] { assert!(ours(s)); }
+    for s in ["shimatsu-backup.exe", "shimatsunotes.exe", "shimatsu.old.exe", "shimatsu.old5a.exe"] { assert!(!ours(s)); }
+    assert!(!plain(Path::new("relative")));
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode { Install, Remove }
@@ -154,7 +179,15 @@ fn runs(p: &Path) -> bool {
 fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
     if same(me, to) { return DONE; }
     let (new, old) = (to.with_file_name("shimatsu.new.exe"), to.with_file_name(format!("shimatsu.old{}.exe", std::process::id())));
-    if to.parent().is_none_or(|d| std::fs::create_dir_all(d).is_err()) || !patient(|| std::fs::copy(me, &new).map(|_| ())) { return COPY; }
+    if !to.parent().is_some_and(plain) || [&new, &old].iter().any(|f| !matches!(std::fs::symlink_metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound)) { return COPY; }
+    if to.parent().is_none_or(|d| std::fs::create_dir_all(d).is_err()) { return COPY; }
+    let stage = || -> std::io::Result<()> {
+        let mut input = std::fs::File::open(me)?;
+        let mut output = std::fs::File::create_new(&new)?;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()
+    };
+    if stage().is_err() { return COPY; }
     // A running copy can't be overwritten, but it can be renamed; Windows removes it at the next restart.
     let had = to.exists();
     let moved = !had || patient(|| std::fs::rename(to, &old));
@@ -172,6 +205,7 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
 
 fn install(h: HWND, desktop: bool, menus: bool) -> u32 {
     let Some(exe) = installed() else { return COPY };
+    if !locations(&exe) { return UNSAFE_PATH; }
     step(h, 0);
     if !close_open() { return BUSY; }
     // The part in the tray goes too. `after` starts it again, whatever comes of this.
@@ -200,6 +234,7 @@ fn install(h: HWND, desktop: bool, menus: bool) -> u32 {
 }
 fn remove(h: HWND, data: bool) -> u32 {
     let Some(exe) = installed() else { return COPY };
+    if !locations(&exe) || !plain(&PathBuf::from(show(&shimatsu_remove::helper::admin_box()))) { return UNSAFE_PATH; }
     step(h, 0);
     if !close_open() { return BUSY; }
     tray::close();
@@ -230,7 +265,7 @@ fn bare(home: &[u16]) {
     let Some(top) = dir.parent() else { return };
     // Only if it's really ours: anyone may make a folder there before we do.
     if shimatsu_core::vault::own_box(home).is_err() { return; }
-    let _ = std::fs::remove_dir_all(top.join("Temp"));
+    // Leave any temporary contents whose ownership we cannot prove.
     let _ = std::fs::remove_dir(&dir);
     let _ = std::fs::remove_dir(top);
 }
@@ -240,6 +275,7 @@ fn empty(home: &[u16], admin: bool) -> bool {
     let dir = PathBuf::from(show(home));
     if !dir.is_dir() { return true; }
     let Ok(mut v) = Vault::open(home, admin, Box::new(World::here)) else { return false };
+    if !v.lost.is_empty() { return false; }
     let ids: Vec<String> = v.jobs.iter().map(|j| j.id.clone()).collect();
     if !ids.iter().all(|i| v.erase(i).is_ok()) { return false; }
     // Something without its journal, or something a power cut left halfway: it may be the only copy, so it stays.
@@ -248,19 +284,20 @@ fn empty(home: &[u16], admin: bool) -> bool {
     drop(v);
     // Only now is there nothing left in it but our own notes.
     let gone = std::fs::remove_dir_all(&dir).is_ok();
-    if let Some(d) = dir.parent().filter(|_| gone) { let _ = std::fs::remove_dir_all(d); }
+    // Never recursively erase the parent. It may hold unrelated files.
     gone
 }
 
 /// Removes our own files, and the folder if nothing else is in it. A file that is running, as this one may be, can't be
 /// deleted but can be moved: it goes to `aside`, where Windows removes it at the next restart.
 fn vacate(dir: &Path, aside: &Path) -> bool {
+    if !plain(dir) || !plain(aside) { return false; }
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = f.file_name().to_string_lossy().to_lowercase();
-        if !(name.starts_with("shimatsu") && name.ends_with(".exe")) { continue; }
+        if !ours(&name) || !f.file_type().is_ok_and(|t| t.is_file()) { continue; }
         if std::fs::remove_file(f.path()).is_ok() { continue; }
         let to = aside.join(format!("shimatsu-{}-{name}.tmp", std::process::id()));
-        if std::fs::rename(f.path(), &to).is_ok() { at_restart(&to); }
+        if unsafe { MoveFileW(wide(&f.path().to_string_lossy()).as_ptr(), wide(&to.to_string_lossy()).as_ptr()) } != 0 { at_restart(&to); }
     }
     let _ = std::fs::remove_dir(dir);
     !dir.join("shimatsu.exe").exists()
@@ -404,6 +441,7 @@ fn forget_after(h: HWND, what: fn() -> bool) -> u32 {
 fn explain(code: Option<u32>, mode: Mode) -> &'static str {
     match (code, mode) {
         (Some(DONE), _) => "",
+        (Some(UNSAFE_PATH), _) => "Setup stopped. A folder is linked or could not be checked.",
         (None, _) => "Nothing changed: Windows didn't get an administrator's OK.",
         (Some(BUSY), _) => "Nothing changed: Shimatsu is open and in the middle of something. Let it finish, then try again.",
         (Some(COPY), Mode::Install) => "Nothing changed: Shimatsu couldn't be copied to Program Files.",
@@ -420,7 +458,7 @@ pub fn problems_folder() -> Option<PathBuf> { Some(PathBuf::from(show(&live::own
 /// folder is opened from the one above, so nobody can put a link in its place meanwhile. That matters when the setup was
 /// started as administrator. Without those rights a person may have moved these folders with links of their own.
 fn take_out(dir: &Path, what: &[&str]) -> bool { take_out_as(dir, what, reg::raised() || reg::is_admin()) }
-fn take_out_as(dir: &Path, what: &[&str], admin: bool) -> bool {
+fn take_out_as(dir: &Path, what: &[&str], _admin: bool) -> bool {
     use shimatsu_core::{files, No};
     let path = w(&dir.to_string_lossy());
     let done = match files::walk(&path, false) {
@@ -428,7 +466,7 @@ fn take_out_as(dir: &Path, what: &[&str], admin: bool) -> bool {
         Err(_) => false,
         Ok(d) => what.iter().all(|f| files::erase(&d, &path, &w(f)).is_ok()),
     };
-    if !done && !admin { for f in what { let _ = std::fs::remove_file(dir.join(f)); } }
+    if !done { return false; }
     let _ = files::drop_empty(&path);
     if let Some(up) = dir.parent() { let _ = files::drop_empty(&w(&up.to_string_lossy())); }
     !what.iter().any(|f| std::fs::symlink_metadata(dir.join(f)).is_ok())
@@ -436,7 +474,7 @@ fn take_out_as(dir: &Path, what: &[&str], admin: bool) -> bool {
 /// It goes with Shimatsu, whatever else is kept. Another program may be reading it, so it's tried for a moment.
 /// The list of programs kept only for showing goes too.
 fn forget_problems() -> bool {
-    take_out(&shimatsu_list::kept::folder(), &shimatsu_list::kept::FILES);
+    if !plain_data() || !take_out(&shimatsu_list::kept::folder(), &shimatsu_list::kept::FILES) { return false; }
     let Some(d) = problems_folder() else { return true };
     (0..8).any(|i| { if i > 0 { std::thread::sleep(Duration::from_millis(250)); } take_out(&d, &["problems.txt", "problems.tmp", "open.txt"]) })
 }
@@ -460,15 +498,15 @@ fn after() {
 fn leave() -> bool { after(); forget_problems() }
 /// What's the person's own and needs no administrator: their box, settings and lists.
 fn forget() -> bool {
+    if !plain_data() { return false; }
     let home = live::own_box();
     if !empty(&home, false) { return false; }
     // Without a box there may still be settings.
     let d = PathBuf::from(show(&home));
-    let Some((d, up)) = d.parent().and_then(|d| Some((d, d.parent()?))) else { return false };
+    let Some(d) = d.parent() else { return false };
     if !d.is_dir() { return true; }
-    if !reg::raised() && !reg::is_admin() { let _ = std::fs::remove_dir_all(d); return true; }
-    let up = w(&up.to_string_lossy());
-    shimatsu_core::files::walk(&up, false).and_then(|h| shimatsu_core::files::erase(&h, &up, &w("Shimatsu"))).is_ok()
+    // Preserve unverified files. An incomplete cleanup is visible to the user.
+    shimatsu_core::files::drop_empty(&w(&d.to_string_lossy())).is_ok() && !d.exists()
 }
 
 // ---- the window ----
@@ -748,6 +786,7 @@ fn xy(l: LPARAM) -> (i32, i32) { (l as i16 as i32, (l >> 16) as i16 as i32) }
 
 /// Starts the administrator's part on a thread of its own, because Windows' question blocks it.
 fn begin(h: HWND, s: &mut Setup) {
+    if s.mode == Mode::Remove && !plain_data() { s.finish(Some(UNSAFE_PATH)); return; }
     RAN.fetch_or(tray::runs(), std::sync::atomic::Ordering::Relaxed);
     let to = h as usize;
     let args = match s.mode { Mode::Install => format!("--install {to} {} {}", s.desktop as u8, s.menus as u8), Mode::Remove => format!("--remove {to} {}", s.data as u8) };
@@ -857,6 +896,7 @@ pub fn run(mode: Mode, quiet: bool, theme: usize, still: Option<()>) -> i32 {
     let had = is_installed();
     let (desktop, menus) = (!had || links()[1].as_ref().is_some_and(|l| l.exists()), !had || key_there(MENUS[0].0));
     if quiet {
+        if mode == Mode::Remove && !plain_data() { return UNSAFE_PATH as i32; }
         RAN.store(tray::runs(), std::sync::atomic::Ordering::Relaxed);
         let c = as_admin(&if mode == Mode::Install { format!("--install 0 {} {}", desktop as u8, menus as u8) } else { "--remove 0 0".into() });
         after();
@@ -1006,7 +1046,7 @@ mod tests {
         link(&top.join("b"), &out);
         fs::create_dir_all(top.join("c")).unwrap();
         link(&top.join("c").join("Problems"), &out.join("Problems"));
-        for d in [top.join("b").join("Problems"), top.join("c").join("Problems")] { assert!(!take_out_as(&d, &OURS, true) && all(&out.join("Problems")), "{d:?}"); }
+        for d in [top.join("b").join("Problems"), top.join("c").join("Problems")] { for admin in [false, true] { assert!(!take_out_as(&d, &OURS, admin) && all(&out.join("Problems")), "{d:?}"); } }
         let _ = fs::remove_dir(top.join("b"));
         let _ = fs::remove_dir(top.join("c").join("Problems"));
         let _ = fs::remove_dir_all(&top);
