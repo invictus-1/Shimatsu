@@ -1021,11 +1021,12 @@ impl App {
         match a {
             Act::Pick(i) | Act::Tick(i) if self.page == Page::Programs => {
                 let Some(p) = self.progs.get(i).cloned() else { return };
-                if !self.busy() && !self.loading { items.push((if self.filter == HIDDEN { "Show in All" } else { "Hide from All" }.into(), Act::Visibility(i))); }
+                // Uninstall stays first, where it always was; Hide comes after the ticking.
                 if self.filter != HIDDEN && Self::tickable(&p) {
                     items.push((format!("Uninstall {}", p.name), Act::UninstallOne));
                     items.push((if p.ticked { "Untick".into() } else { "Tick, to uninstall several".into() }, Act::Tick(i)));
                 }
+                if !self.busy() && !self.loading { items.push((if self.filter == HIDDEN { "Show in All" } else { "Hide from All" }.into(), Act::Visibility(i))); }
                 if !p.folder.is_empty() && self.is_live() { items.push(("Open its folder".into(), Act::Open(0))); items.push(("Copy where it is".into(), Act::Copy(0))); }
                 items.push(("Copy its name".into(), Act::Copy(3)));
             }
@@ -2935,6 +2936,17 @@ mod tests {
         a.render();
         assert!(a.detail_offset > 0.0 && a.scroll == 0.0);
         assert_eq!(a.spot(Act::UninstallOne), before);
+    }
+    #[test]
+    fn uninstall_stays_first_in_the_menu() {
+        let mut a = App::new(1.0);
+        a.cv.resize(1320, 812);
+        a.render();
+        let (x, y) = a.spot(Act::Pick(a.sel)).unwrap();
+        a.right_click(x, y);
+        let names: Vec<String> = a.menu.as_ref().unwrap().items.iter().map(|v| v.0.clone()).collect();
+        let at = |t: &str| names.iter().position(|n| n.starts_with(t)).unwrap_or(usize::MAX);
+        assert!(at("Uninstall") == 0 && at("Tick") == 1 && at("Hide from All") == 2 && at("Copy its name") > 2, "{names:?}");
     }
     #[test]
     fn hide_and_show_clear_the_tick() {
