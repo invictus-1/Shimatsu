@@ -52,6 +52,14 @@ fn main() {
     if args.first().is_some_and(|a| a == "real") { return real(); }
     if args.first().is_some_and(|a| a == "time") { return timing(&args); }
     if args.first().is_some_and(|a| a == "packages") { return packages_trial(); }
+    // `point`: asks the helper for a restore point, the way the window does before the first removal; says what came back.
+    if args.first().is_some_and(|a| a == "point") {
+        let mut h = match shimatsu_remove::helper::Helper::start() { Ok(h) => h, Err(e) => { println!("helper didn't start: {e}"); return; } };
+        let t0 = Instant::now();
+        let ok = h.restore_point();
+        println!("restore point from the helper: {ok} ({:.1} s)", t0.elapsed().as_secs_f32());
+        return;
+    }
     let (a, l) = (env("APPDATA"), env("LOCALAPPDATA"));
     let pf = r"C:\Program Files";
     let fake = r"C:\in\fakeunins.exe";
@@ -178,13 +186,15 @@ fn main() {
         let maybe = format!(r"{l}\{}", p.name);
         for m in &must { if !found.iter().any(|f| f.ticked && matches!(&f.thing, Thing::Path(x) if up(x) == up(&w(m)))) { bad(format!("not found and ticked: {m}"), &mut lines); } }
         if !found.iter().any(|f| !f.ticked && matches!(&f.thing, Thing::Path(x) if up(x) == up(&w(&maybe)))) { bad(format!("not shown unticked: {maybe}"), &mut lines); }
-        if w8.forced && !found.iter().any(|f| f.ticked && matches!(&f.thing, Thing::Path(x) if up(x) == up(&w(&home(p))))) { bad("forced, but its folder isn't ticked".into(), &mut lines); }
+        // Forced: its folder is shown. Since round 2 it's ticked only when Shimatsu knows every file in it; this one holds
+        // data\pack.bin, which nothing proves came with the setup, so it's shown unticked and says why.
+        if w8.forced && !found.iter().any(|f| matches!(&f.thing, Thing::Path(x) if up(x) == up(&w(&home(p)))) && (f.ticked || f.says.contains("can't tell what some of its files are"))) { bad("forced, but its folder isn't shown with a reason".into(), &mut lines); }
         if found.iter().any(|f| f.ticked && f.group != Group::Certain) { bad("ticked without proof".into(), &mut lines); }
 
         // Into the box, and back again.
         let picture = |paths: &[String]| paths.iter().map(|p| cmd(&format!("dir /s /b \"{p}\" 2>nul"))).collect::<String>();
         let mut paths = must.to_vec();
-        if w8.forced { paths.push(home(p)); }
+        if w8.forced && found.iter().any(|f| f.ticked && matches!(&f.thing, Thing::Path(x) if up(x) == up(&w(&home(p))))) { paths.push(home(p)); }
         let before_pic = picture(&paths);
         let (j, skipped) = remove::clean(&mut v, &prog, &before, &found, now()).unwrap();
         for (f, why) in &skipped { lines.push(format!("  stays: {} ({why})", thing(&f.thing))); }
