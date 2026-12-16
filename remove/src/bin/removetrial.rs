@@ -19,7 +19,7 @@ fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EP
 const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind { Inno, Nsis, QuietLine, Cancel, Lie, Hang, Goodbye, Missing }
+enum Kind { Inno, Nsis, QuietLine, Cancel, Lie, Hang, Goodbye, Missing, Browser, Explorer, Late }
 struct P { id: &'static str, name: &'static str, kind: Kind }
 /// What must happen, written down before anything runs.
 struct Want { gone: bool, wait_at_least: f32, word: &'static str, forced: bool }
@@ -31,6 +31,9 @@ fn want(k: Kind) -> Want {
         Kind::Cancel | Kind::Lie => Want { gone: false, wait_at_least: 0.0, word: "", forced: false },
         Kind::Hang => Want { gone: false, wait_at_least: 3.0, word: "", forced: false },
         Kind::Goodbye => Want { gone: true, wait_at_least: 0.4, word: "", forced: false },
+        Kind::Browser => Want { gone: true, wait_at_least: 0.4, word: "", forced: false },
+        Kind::Explorer => Want { gone: true, wait_at_least: 1.4, word: "", forced: false },
+        Kind::Late => Want { gone: true, wait_at_least: 4.4, word: "", forced: false },
         Kind::Missing => Want { gone: false, wait_at_least: 0.0, word: "", forced: true },
     }
 }
@@ -48,6 +51,7 @@ fn main() {
     let quiet = !args.iter().any(|a| a == "visible");
     if args.first().is_some_and(|a| a == "real") { return real(); }
     if args.first().is_some_and(|a| a == "time") { return timing(&args); }
+    if args.first().is_some_and(|a| a == "packages") { return packages_trial(); }
     let (a, l) = (env("APPDATA"), env("LOCALAPPDATA"));
     let pf = r"C:\Program Files";
     let fake = r"C:\in\fakeunins.exe";
@@ -60,6 +64,9 @@ fn main() {
         P { id: "Shimatsu TsukiPlayer", name: "Tsuki Player", kind: Kind::Hang },
         P { id: "Shimatsu KumoMail", name: "Kumo Mail", kind: Kind::Goodbye },
         P { id: "Shimatsu NagiViewer", name: "Nagi Viewer", kind: Kind::Missing },
+        P { id: "Shimatsu HoshiNote", name: "Hoshi Note", kind: Kind::Browser },
+        P { id: "Shimatsu MizuTiles", name: "Mizu Tiles", kind: Kind::Explorer },
+        P { id: "Shimatsu KiriMaps", name: "Kiri Maps", kind: Kind::Late },
     ];
     let key = |p: &P| format!(r"HKLM\{UNINSTALL}\{}", p.id);
     let home = |p: &P| format!(r"{pf}\{}", p.name);
@@ -85,7 +92,7 @@ fn main() {
             b.extend(b"\0\0NullsoftInst\0\0");
             fs::write(&exe, b).unwrap();
         } else if p.kind != Kind::Missing { fs::copy(fake, &exe).unwrap(); }
-        let mode = match p.kind { Kind::Inno | Kind::Nsis => "hop", Kind::QuietLine => "plain", Kind::Cancel => "cancel", Kind::Lie => "lie", Kind::Hang => "hang", Kind::Goodbye => "goodbye", Kind::Missing => "plain" };
+        let mode = match p.kind { Kind::Inno | Kind::Nsis => "hop", Kind::QuietLine => "plain", Kind::Cancel => "cancel", Kind::Lie => "lie", Kind::Hang => "hang", Kind::Goodbye => "goodbye", Kind::Missing => "plain", Kind::Browser => "browser", Kind::Explorer => "explorer", Kind::Late => "late" };
         let line = format!("\"{exe}\" {mode} \"{h}\" \"{k}\" \"{}\"", settings(p));
         reg(&k, "DisplayName", "REG_SZ", p.name);
         reg(&k, "Publisher", "REG_SZ", "Shimatsu Trial");
@@ -149,6 +156,10 @@ fn main() {
                 run::Start::Failed(e) => bad(format!("couldn't start: {e}"), &mut lines),
             }
         }
+        // A goodbye page or a new Explorer is the person's now: it never keeps the removal waiting, and nothing ends it.
+        if matches!(p.kind, Kind::Browser | Kind::Explorer) && waited > 10.0 { bad(format!("a browser or Explorer kept it waiting {waited:.1} s"), &mut lines); }
+        if p.kind == Kind::Explorer { std::thread::sleep(Duration::from_millis(1500)); if !cmd("tasklist /fi \"imagename eq explorer.exe\" /nh").to_lowercase().contains("explorer.exe") { bad("Explorer was ended".into(), &mut lines); } }
+        if p.kind == Kind::Browser { let b = cmd("tasklist /fi \"imagename eq msedge.exe\" /nh").to_lowercase(); lines.push(format!("  browser open after: {}", b.contains("msedge.exe"))); if !b.contains("msedge.exe") { bad("the goodbye page's browser was ended".into(), &mut lines); } cmd("taskkill /im msedge.exe /f"); }
         if waited < w8.wait_at_least { bad(format!("waited only {waited:.1} s, its uninstaller needed {}", w8.wait_at_least), &mut lines); }
         // Which words its uninstaller really got.
         let got: String = fs::read_dir(r"C:\fakelog").map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&p.name)).map(|e| fs::read_to_string(e.path()).unwrap_or_default()).collect::<Vec<_>>().join(" / ")).unwrap_or_default();
@@ -277,6 +288,72 @@ fn timing(args: &[String]) {
     }
     say(format!("all: {:.3} s", t0.elapsed().as_secs_f64()));
     let _ = fs::write(format!(r"C:\out\timing-{}-{}.txt", want.replace(' ', "_"), now()), lines.join("\n"));
+}
+
+// ---- Scoop and Chocolatey, as the window removes them ----
+
+/// `packages`: every Scoop and Chocolatey package installed in here goes the way the window takes: Scoop by its own
+/// script from this account, Chocolatey through the helper's one command. Then: gone, what Chocolatey noted gone too,
+/// and nothing inside the tools' own folders offered.
+fn packages_trial() {
+    use list::packages::{self as pk, Area, Manager};
+    use shimatsu_remove::helper::Helper;
+    let mut wrong = 0;
+    let t = World::here().unwrap();
+    println!("roots: {:?}", pk::roots());
+    let areas = pk::areas();
+    println!("protected: {areas:?}");
+    println!("choco.exe: {:?}", remove::choco());
+    let all = list::all(&t);
+    let packages: Vec<Program> = all.iter().filter(|p| matches!(p.from, list::From::Managed(..))).cloned().collect();
+    println!("{} packages: {:?}", packages.len(), packages.iter().map(|p| (&p.name, &p.from, p.guarded)).collect::<Vec<_>>());
+    let mut helper: Option<Helper> = None;
+    for p in &packages {
+        let list::From::Managed(m, id) = &p.from else { continue };
+        println!("\n== {} ({:?} {id})", p.name, m);
+        let names = if *m == Manager::Chocolatey { pk::chocolatey_entries(id) } else { vec![] };
+        let linked: Vec<(Program, remove::Before)> = list::all(&t).into_iter().filter(|e| e.keys.iter().any(|k| show(k).rsplit('\\').next().is_some_and(|n| names.contains(&n.to_lowercase())))).map(|e| { let b = remove::before(&e, &t); (e, b) }).collect();
+        println!("  Chocolatey noted {names:?}; in Windows' list: {:?}", linked.iter().map(|l| &l.0.name).collect::<Vec<_>>());
+        if !names.is_empty() && linked.is_empty() { wrong += 1; println!("  WRONG: noted entries not matched"); }
+        let b = remove::before(p, &t);
+        let way = remove::way(p, true);
+        println!("  way: {way:?}");
+        if way != Way::Managed(*m, id.clone()) { wrong += 1; println!("  WRONG: not through its tool"); continue; }
+        let t0 = Instant::now();
+        let code = match m {
+            Manager::Scoop => match remove::start_scoop(id) {
+                run::Start::Ok(mut r) => { r.own(&[]); let hung = wait(&mut r, 300); if let Some(h) = hung { wrong += 1; println!("  WRONG: {h}"); } r.code() }
+                s => { wrong += 1; println!("  WRONG: scoop didn't start: {}", match s { run::Start::Missing => "missing".into(), run::Start::NeedsAdmin => "needs admin".into(), run::Start::Failed(e) => e, _ => String::new() }); continue }
+            },
+            Manager::Chocolatey => {
+                if helper.as_mut().is_none_or(|h| !h.alive()) { helper = Helper::start().map_err(|e| println!("  WRONG: helper: {e}")).ok(); }
+                let Some(h) = helper.as_mut() else { wrong += 1; continue };
+                match h.choco(id) {
+                    Ok(n) => {
+                        let mut last = (true, None, vec![]);
+                        while last.0 && t0.elapsed() < Duration::from_secs(300) { last = h.state(n).unwrap_or((false, None, vec![])); std::thread::sleep(Duration::from_millis(250)); }
+                        last.1
+                    }
+                    Err(e) => { wrong += 1; println!("  WRONG: the helper refused: {e}"); continue }
+                }
+            }
+        };
+        println!("  {:?} ran {:.1} s, ended with {code:?}, an end: {}", m, t0.elapsed().as_secs_f32(), remove::managed_ended(code));
+        std::thread::sleep(Duration::from_millis(800));
+        let there = remove::still_there(p);
+        let left: Vec<String> = linked.iter().filter(|(e, _)| remove::still_there(e)).map(|(e, _)| e.name.clone()).collect();
+        println!("  package still there: {there}; noted entries still listed: {left:?}");
+        if there || !left.is_empty() || !remove::managed_ended(code) { wrong += 1; println!("  WRONG: not removed"); continue; }
+        let t2 = World::here().unwrap();
+        let mut found = remove::leftovers(p, &b, &t2);
+        for (e, eb) in &linked { for f in remove::leftovers(e, eb, &t2) { if !found.iter().any(|x| x.thing == f.thing) { found.push(f); } } }
+        for f in &found {
+            let a = if let Thing::Path(x) = &f.thing { pk::area(&show(x), &areas) } else { None };
+            println!("  {} {:?} {:?}: {} ({} files) {:?}", if f.ticked { "[x]" } else { "[ ]" }, f.group, f.kind, thing(&f.thing), f.files, a);
+            if matches!(a, Some(Area::Tool)) || (matches!(a, Some(Area::Persist)) && f.ticked) { wrong += 1; println!("  WRONG: the tool's own folder offered"); }
+        }
+    }
+    println!("\n{} wrong", wrong);
 }
 
 // ---- real programs, only ever run in here ----

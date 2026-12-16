@@ -5,6 +5,10 @@
 //! - hop: starts a copy of itself from Temp and ends at once, like Inno Setup and NSIS. The copy does the work.
 //! - plain: does the work itself.  - cancel: ends with "cancelled" and does nothing.  - lie: says done, does nothing.
 //! - hang: never ends.  - goodbye: opens Notepad (a goodbye page), then does the work.
+//! - browser: opens a goodbye page in the browser, which isn't running yet, then does the work.
+//! - explorer: ends Explorer and starts it again, as some uninstallers do to free a shell extension, then does the work.
+//! - late: hands over to a copy in Temp and ends; that one starts another and ends too, and the last one does the work
+//!   seconds later, long after the first has gone.
 //! The work: deletes its folder and its entry, and the settings key if one is given. Everything else stays behind.
 //! - service: runs as a made-up Windows service until it's asked to stop.
 //! - hold <file>: keeps the file open, with a window, until it's asked to close, like a program with a document open.
@@ -41,6 +45,34 @@ fn main() {
         "lie" => {}
         "hold" => hold(&home),
         "hang" => loop { std::thread::sleep(Duration::from_secs(60)); },
+        "browser" => {
+            let page = format!(r"C:\fakelog\bye-{}.html", std::process::id());
+            let _ = std::fs::write(&page, "<title>Sorry to see you go</title><h1>Sorry to see you go</h1>");
+            let _ = Command::new(r"C:\Windows\System32\cmd.exe").args(["/c", "start", "", &page]).spawn();
+            std::thread::sleep(Duration::from_millis(500));
+            work(&home, &key, &settings);
+        }
+        "explorer" => {
+            let _ = Command::new(r"C:\Windows\System32\taskkill.exe").args(["/f", "/im", "explorer.exe"]).output();
+            std::thread::sleep(Duration::from_millis(1000));
+            let _ = Command::new(r"C:\Windows\explorer.exe").spawn();
+            std::thread::sleep(Duration::from_millis(500));
+            work(&home, &key, &settings);
+        }
+        "late" if !args.iter().any(|a| a == "--second" || a == "--third") => {
+            let copy = std::env::temp_dir().join(format!("_late{}.tmp.exe", std::process::id()));
+            std::fs::copy(std::env::current_exe().unwrap(), &copy).unwrap();
+            let mut a = args.clone();
+            a.push("--second".into());
+            Command::new(&copy).args(&a).spawn().unwrap();
+        }
+        "late" if second => {
+            std::thread::sleep(Duration::from_millis(1500));
+            let mut a: Vec<String> = args.iter().filter(|a| *a != "--second").cloned().collect();
+            a.push("--third".into());
+            Command::new(std::env::current_exe().unwrap()).args(&a).spawn().unwrap();
+        }
+        "late" => { std::thread::sleep(Duration::from_millis(3000)); work(&home, &key, &settings); }
         "goodbye" => { let _ = Command::new(r"C:\Windows\System32\notepad.exe").spawn(); std::thread::sleep(Duration::from_millis(500)); work(&home, &key, &settings); }
         _ => std::process::exit(2),
     }
