@@ -47,6 +47,7 @@ fn main() {
     if args.first().is_some_and(|a| a == "inuse") { return in_use_trial(); }
     let quiet = !args.iter().any(|a| a == "visible");
     if args.first().is_some_and(|a| a == "real") { return real(); }
+    if args.first().is_some_and(|a| a == "time") { return timing(&args); }
     let (a, l) = (env("APPDATA"), env("LOCALAPPDATA"));
     let pf = r"C:\Program Files";
     let fake = r"C:\in\fakeunins.exe";
@@ -229,6 +230,54 @@ fn main() {
     println!("\nWRONG: {wrong}");
 }
 fn thing(t: &Thing) -> String { match t { Thing::Path(p) => show(p), Thing::Key(k) => shimatsu_core::reg::known(k), Thing::Value(k, v) => format!("{} = {}", shimatsu_core::reg::known(k), show(v)), Thing::Service(s) => format!("service {s}"), Thing::Task(s) => format!("task {s}") } }
+
+// ---- where a real removal's time goes, stage by stage ----
+
+/// `time <name>`: removes one installed program the way the window does, quietly, and times each stage: the looks at
+/// this PC before, saving its settings, its uninstaller and everything it started, the settling, the looks after, and
+/// putting what stayed into the box. Into C:\out\timing-<name>-<seconds>.txt.
+fn timing(args: &[String]) {
+    let want = args.get(1).map(|s| s.to_lowercase()).unwrap_or_default();
+    let t0 = Instant::now();
+    let mut lines: Vec<String> = vec![];
+    let mut say = |s: String| { let s = format!("{:>9.3} s  {s}", t0.elapsed().as_secs_f64()); println!("{s}"); lines.push(s); };
+    fn took<T>(f: impl FnOnce() -> T) -> (T, f64) { let s = Instant::now(); let r = f(); (r, s.elapsed().as_secs_f64()) }
+    let (t, d) = took(|| World::here().unwrap()); say(format!("World::here: {d:.3} s"));
+    let (all, d) = took(|| list::all(&t)); say(format!("list::all: {d:.3} s, {} programs", all.len()));
+    let Some(p) = all.into_iter().find(|p| p.name.to_lowercase().contains(&want)) else { say(format!("no program called like {want}")); return };
+    say(format!("{} {} | {:?} | home {:?}", p.name, p.version, p.from, p.home.as_ref().map(|h| show(h))));
+    let (_, d) = took(|| shimatsu_list::find::Scan::new(&t)); say(format!("Scan::new alone: {d:.3} s"));
+    let (b, d) = took(|| remove::before(&p, &t)); say(format!("before (both looks and matching): {d:.3} s, {} settings", b.settings.len()));
+    let mut v = Vault::open(&w(r"C:\ProgramData\Shimatsu\Timing"), true, Box::new(World::here)).unwrap();
+    let (saved, d) = took(|| remove::save(&mut v, &p, &b, now())); say(format!("settings into the box: {d:.3} s ({:?})", saved.map(|s| s.is_some())));
+    let way = remove::way(&p, true);
+    say(format!("way: {way:?}"));
+    let started = Instant::now();
+    let Way::Own { line, .. } = &way else { say("not an uninstaller of its own; stopping".into()); return };
+    let run::Start::Ok(mut r) = remove::start(line) else { say("couldn't start it".into()); return };
+    let (mut root_end, mut last) = (None, Vec::<String>::new());
+    while r.busy() {
+        if root_end.is_none() && r.code().is_some() { root_end = Some(started.elapsed().as_secs_f64()); say(format!("its first process ended, code {:?}", r.code())); }
+        let now_running = r.running();
+        if now_running != last { say(format!("running: {now_running:?}")); last = now_running; }
+        if started.elapsed() > Duration::from_secs(1800) { say("still running after 30 minutes; stopped".into()); r.stop(); break; }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    say(format!("uninstaller and everything it started: {:.3} s (first process {:?} s), code {:?}", started.elapsed().as_secs_f64(), root_end, r.code()));
+    let (busy, d) = took(|| { std::thread::sleep(Duration::from_millis(800)); r.busy() }); say(format!("settling and one more look: {d:.3} s, busy {busy}"));
+    let (there, d) = took(|| remove::still_there(&p)); say(format!("still installed? {there} ({d:.3} s)"));
+    let (t2, d) = took(|| World::here().unwrap()); say(format!("World::here again: {d:.3} s"));
+    let (found, d) = took(|| remove::leftovers(&p, &b, &t2)); say(format!("leftovers (both looks and matching): {d:.3} s, {} found, {} ticked", found.len(), found.iter().filter(|f| f.ticked).count()));
+    let (_, d) = took(|| shimatsu_list::find::Scan::new(&t2)); say(format!("  of which the places alone: {d:.3} s"));
+    let (_, d) = took(|| list::all(&t2)); say(format!("  and the program list alone: {d:.3} s"));
+    for f in &found { say(format!("  {} {:?} {:?}: {} ({} files, {} bytes)", if f.ticked { "[x]" } else { "[ ]" }, f.group, f.kind, thing(&f.thing), f.files, f.bytes)); }
+    if found.iter().any(|f| f.ticked) {
+        let (c, d) = took(|| remove::clean(&mut v, &p, &b, &found, now()));
+        say(format!("into the box: {d:.3} s, {} bytes ticked, {:?}", found.iter().filter(|f| f.ticked).map(|f| f.bytes).sum::<u64>(), c.map(|c| c.1.len())));
+    }
+    say(format!("all: {:.3} s", t0.elapsed().as_secs_f64()));
+    let _ = fs::write(format!(r"C:\out\timing-{}-{}.txt", want.replace(' ', "_"), now()), lines.join("\n"));
+}
 
 // ---- real programs, only ever run in here ----
 
