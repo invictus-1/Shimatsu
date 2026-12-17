@@ -39,6 +39,8 @@ const WM_STEP: u32 = WM_APP + 3;
 const WM_END: u32 = WM_APP + 4;
 /// Is something being removed or watched right now? Asked of an open Shimatsu before it's closed.
 pub const WM_BUSY: u32 = WM_APP + 5;
+/// Goes with WM_CLOSE when a setup replaces or removes Shimatsu: then the window closes, whatever came in meanwhile.
+pub const REPLACING: usize = 0x5348;
 const PROVE: &str = "--prove";
 const YES: u32 = 77;
 
@@ -151,7 +153,7 @@ fn close_open() -> bool {
             if i == 0 {
                 let mut busy = 0usize;
                 if SendMessageTimeoutW(h, WM_BUSY, 0, 0, SMTO_ABORTIFHUNG, 2000, &mut busy) != 0 && busy == 1 { return false; }
-                PostMessageW(h, WM_CLOSE, 0, 0);
+                PostMessageW(h, WM_CLOSE, REPLACING, 0);
             }
             std::thread::sleep(Duration::from_millis(50));
         }

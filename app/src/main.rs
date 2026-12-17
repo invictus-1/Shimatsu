@@ -22,7 +22,7 @@ mod ui;
 mod update;
 
 use gfx::R;
-use std::{cell::RefCell, path::PathBuf, ptr::{null, null_mut}, time::Instant};
+use std::{cell::{Cell, RefCell}, path::PathBuf, ptr::{null, null_mut}, time::Instant};
 use theme::THEMES;
 use ui::{Act, After, App, Page};
 use windows_sys::{
@@ -30,7 +30,7 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        System::LibraryLoader::*,
+        System::{LibraryLoader::*, SystemInformation::GetTickCount},
         UI::{Controls::WM_MOUSELEAVE, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
@@ -111,6 +111,23 @@ fn save_list(h: HWND) {
 }
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
 
+// What another start sends overtakes a close that still waits in line, so a busy window would come forward for it and then
+// close. So: when the last start was taken in, when the person asked to close, and whether the window is going already.
+thread_local! { static TAKEN: Cell<Option<u32>> = const { Cell::new(None) }; }
+thread_local! { static ASKED: Cell<Option<u32>> = const { Cell::new(None) }; }
+thread_local! { static GOING: Cell<bool> = const { Cell::new(false) }; }
+/// Whether the start came with the close or after it. Counted back from now, as Windows' clock starts over after 49 days.
+fn overtook(taken: Option<u32>, asked: u32, now: u32) -> bool { taken.is_some_and(|t| now.wrapping_sub(t) <= now.wrapping_sub(asked)) }
+/// When what is handled right now was asked for. What another program sends, and waits for, carries no time of its own.
+fn asked_at() -> u32 { unsafe { if InSendMessage() != 0 { GetTickCount() } else { GetMessageTime() as u32 } } }
+#[test]
+fn a_start_that_overtakes_the_close_keeps_the_window() {
+    assert!(!overtook(None, 1000, 1310) && !overtook(Some(1000), 1300, 1310));
+    assert!(overtook(Some(1300), 1000, 1310) && overtook(Some(1000), 1000, 1310));
+    // Over the clock's end.
+    assert!(!overtook(Some(u32::MAX - 5), 20, 30) && overtook(Some(20), u32::MAX - 5, 30));
+}
+
 /// Runs `f` on the app, then does whatever it asked of the window. Window calls wait until the app
 /// is released, because Windows answers them by calling `proc` again.
 fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
@@ -120,7 +137,7 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
             match a {
                 After::Command(c) => { PostMessageW(h, WM_SYSCOMMAND, c as usize, 0); }
                 After::Title => { frame_colors(h); save(h); }
-                After::Quit => { PostMessageW(h, WM_CLOSE, 0, 0); }
+                After::Quit => { ASKED.set(Some(asked_at())); PostMessageW(h, WM_CLOSE, 0, 0); }
                 After::Show(p) => show_in_explorer(&p),
                 After::PickSetup => { if let Some(p) = pick_setup(h) { start_watch(h, p); } }
                 After::Copy(s) => if !copy_text(h, &s) { APP.with(|a| if let Ok(mut a) = a.try_borrow_mut() { if let Some(a) = a.as_mut() { a.not_copied(); } }); redraw(h); },
@@ -136,7 +153,7 @@ fn with<T>(h: HWND, f: impl FnOnce(&mut App) -> T) -> Option<T> {
                             if let Some(a) = a.as_mut() { a.update = Some(live::Up::Failed(reason, false)); }
                         });
                         redraw(h);
-                    } else { PostMessageW(h, WM_CLOSE, 0, 0); }
+                    } else { PostMessageW(h, WM_CLOSE, setup::REPLACING, 0); }
                 }
                 After::Release(page) => {
                     // Only Shimatsu's own releases: what GitHub sent says where.
@@ -361,6 +378,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_COPYDATA => {
             use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
             let d = &*(lp as *const COPYDATASTRUCT);
+            // Going already: the one that asks opens a window of its own.
+            if GOING.get() { return 0; }
             if d.cbData > 65536 || d.lpData.is_null() && d.cbData > 0 { return 0; }
             let b = if d.cbData == 0 { &[][..] } else { std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize) };
             let p: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
@@ -368,13 +387,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             if with(h, |a| a.is_live()) == Some(false) { return 0; }
             if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
             SetForegroundWindow(h);
+            TAKEN.set(Some(GetTickCount()));
             asked(h, d.dwData, String::from_utf16_lossy(&p));
             return 1;
         }
         setup::WM_BUSY => return with(h, |a| a.busy()).unwrap_or(true) as isize,
         WM_NEWS => { if with(h, |a| a.news()) == Some(true) { redraw(h); } return 0; }
-        WM_ENDSESSION => { if wp != 0 { save(h); problems::finish(); } return 0; }
-        WM_DESTROY => { access::close(); save(h); with(h, |a| if let Some(l) = &a.live { l.close(); }); problems::finish(); PostQuitMessage(0); return 0; }
+        // Started again since the person asked to close: the window stays, with the setup to watch or whatever else that start
+        // brought. Not when a setup is about to replace or remove Shimatsu.
+        WM_CLOSE => {
+            let asked = ASKED.take().unwrap_or_else(asked_at);
+            if wp != setup::REPLACING && overtook(TAKEN.get(), asked, GetTickCount()) { return 0; }
+            GOING.set(true);
+        }
+        WM_ENDSESSION => { if wp != 0 { GOING.set(true); save(h); problems::finish(); } return 0; }
+        WM_DESTROY => { GOING.set(true); access::close(); save(h); with(h, |a| if let Some(l) = &a.live { l.close(); }); problems::finish(); PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
