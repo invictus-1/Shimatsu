@@ -101,6 +101,12 @@ pub fn portable() -> Option<PathBuf> {
 
 // ---- what is there already ----
 
+/// Whether `had` (the installed version) is older than this setup's, number by number.
+fn older(had: &str) -> bool {
+    let n = |v: &str| v.split(['.', '-', '+']).map(|p| p.parse::<u32>().unwrap_or(0)).take(3).collect::<Vec<_>>();
+    !had.trim().is_empty() && n(had.trim()) < n(VERSION)
+}
+
 fn text(u: &[u16]) -> String { String::from_utf16_lossy(&u[..u.iter().position(|c| *c == 0).unwrap_or(u.len())]) }
 fn same(a: &Path, b: &Path) -> bool { up(&w(&a.to_string_lossy())) == up(&w(&b.to_string_lossy())) }
 /// Where it's installed. Asked of Windows, not of a setting another program could change.
@@ -682,13 +688,18 @@ impl Setup {
         let (x, w) = (px + pad, main.w - pad * 2);
         let mut y = self.a.p(58.0);
         let newer = self.had.as_ref().is_some_and(|v| v != VERSION && !v.is_empty());
+        // Over an older Shimatsu this is an update, and every page says so.
+        let update = self.had.as_deref().is_some_and(older);
         let title = match (self.screen, self.mode) {
+            (Screen::Ask, Mode::Install) if update => "Update Shimatsu".into(),
             (Screen::Ask, Mode::Install) if newer => format!("Shimatsu {} to {VERSION}", self.had.clone().unwrap_or_default()),
             (Screen::Ask, Mode::Install) if self.had.is_some() => "Install Shimatsu again".into(),
             (Screen::Ask, Mode::Install) => "Install Shimatsu".into(),
             (Screen::Ask, Mode::Remove) => "Remove Shimatsu".into(),
+            (Screen::Work, Mode::Install) if update => "Updating Shimatsu".into(),
             (Screen::Work, Mode::Install) => "Installing Shimatsu".into(),
             (Screen::Work, Mode::Remove) => "Removing Shimatsu".into(),
+            (Screen::Done, Mode::Install) if update => "Shimatsu is updated".into(),
             (Screen::Done, Mode::Install) => "Shimatsu is installed".into(),
             (Screen::Done, Mode::Remove) => "Shimatsu is removed".into(),
             (Screen::Failed, _) => "That didn't work".into(),
@@ -703,6 +714,13 @@ impl Setup {
         y += self.a.p(58.0);
         let (say, gap) = (self.slide(1), self.a.p(22.0));
         match (self.screen, self.mode) {
+            (Screen::Ask, Mode::Install) if update => {
+                let s = format!("Shimatsu {} is installed. This updates it to {VERSION}. Your settings, the box and your watched lists stay as they are. Windows asks once for an administrator's OK.", self.had.clone().unwrap_or_default());
+                y += self.a.para(x + say, y, w, &s, F::Say, t.ink, 1.5) + gap;
+                let (d, m) = (self.slide(2), self.slide(3));
+                y += self.choice(x + d, y, w, 0, "A shortcut on the desktop", "The Start menu always gets one.", DESKTOP);
+                self.choice(x + m, y, w, 1, "Entries in File Explorer's right-click menu", "\u{201c}Install with Shimatsu\u{201d} on setups, \u{201c}Remove with Shimatsu\u{201d} on shortcuts. On Windows 11 they're under \u{201c}Show more options\u{201d}.", MENU);
+            }
             (Screen::Ask, Mode::Install) => {
                 y += self.a.para(x + say, y, w, "Removes programs and what they leave behind. It goes into Program Files, so Windows asks once for an administrator's OK. Nothing of it runs in the background unless you turn that on.", F::Say, t.ink, 1.5) + gap;
                 let (d, m) = (self.slide(2), self.slide(3));
@@ -756,7 +774,7 @@ impl Setup {
             (Screen::Failed, _) => { let s = self.said.clone(); self.a.para(x + say, y, w, &s, F::Say, t.ink, 1.5); }
         }
         let by = full.h - self.a.p(28.0 + 40.0);
-        let go = match (self.mode, self.had.is_some()) { (Mode::Remove, _) => "Remove", (_, true) if newer => "Install", (_, true) => "Install again", _ => "Install" };
+        let go = match (self.mode, self.had.is_some()) { (Mode::Remove, _) => "Remove", (_, true) if update => "Update", (_, true) if newer => "Install", (_, true) => "Install again", _ => "Install" };
         let (plain, main_one) = match (self.screen, self.mode) {
             (Screen::Ask, _) => (Some("Cancel"), Some((go, Act::Setup(GO)))),
             (Screen::Work, _) => (None, None),
@@ -1021,6 +1039,13 @@ pub fn shots(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_older_install_is_an_update() {
+        use super::{older, VERSION};
+        assert!(older("0.9.0") && older("1.2.9"));
+        assert!(!older(VERSION) && !older("") && !older("99.0.0"));
+    }
+
     use super::*;
     fn temp(name: &str) -> PathBuf { let d = std::env::temp_dir().join(format!("shimatsu {name} {}", std::process::id())); std::fs::create_dir_all(&d).unwrap(); d }
     fn ping() -> PathBuf { folder(CSIDL_SYSTEM).unwrap().join("PING.EXE") }
