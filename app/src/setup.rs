@@ -41,8 +41,6 @@ const WM_END: u32 = WM_APP + 4;
 pub const WM_BUSY: u32 = WM_APP + 5;
 /// Goes with WM_CLOSE when a setup replaces or removes Shimatsu: then the window closes, whatever came in meanwhile.
 pub const REPLACING: usize = 0x5348;
-const PROVE: &str = "--prove";
-const YES: u32 = 77;
 
 // How the administrator's part can end.
 const DONE: u32 = 0;
@@ -173,21 +171,27 @@ fn patient(mut f: impl FnMut() -> std::io::Result<()>) -> bool {
     false
 }
 fn at_restart(p: &Path) { unsafe { MoveFileExW(wide(&p.to_string_lossy()).as_ptr(), null(), MOVEFILE_DELAY_UNTIL_REBOOT); } }
-/// Runs the copy for a moment, hidden, to see that Windows and the antivirus let it.
-fn runs(p: &Path) -> bool {
-    shimatsu_remove::run::no_boxes();
-    let Ok(mut c) = std::process::Command::new(p).arg(PROVE).spawn() else { return false };
-    for _ in 0..300 {
-        match c.try_wait() { Ok(Some(s)) => return s.code() == Some(YES as i32), Ok(None) => std::thread::sleep(Duration::from_millis(100)), Err(_) => return false }
-    }
-    let _ = c.kill();
-    false
+/// Is the copy the setup's file, to the last byte?
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::{BufReader, Read};
+    let open = |p: &Path| std::fs::File::open(p).ok();
+    let (Some(a), Some(b)) = (open(a), open(b)) else { return false };
+    if a.metadata().map(|m| m.len()).ok() != b.metadata().map(|m| m.len()).ok() { return false; }
+    let (mut a, mut b) = (BufReader::with_capacity(1 << 16, a).bytes(), BufReader::with_capacity(1 << 16, b).bytes());
+    loop { match (a.next(), b.next()) { (None, None) => return true, (Some(Ok(x)), Some(Ok(y))) if x == y => {} _ => return false } }
 }
-/// Puts `me` at `to` and proves that it runs there. If it doesn't, the copy that was there before comes back.
-fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
+/// The same, and still there a moment later: an antivirus may take a new file away right after it was written.
+fn arrived(a: &Path, b: &Path) -> bool { same_bytes(a, b) && { std::thread::sleep(Duration::from_millis(700)); b.is_file() } }
+/// Puts `me` at `to` and checks that it's whole there. If it isn't, the copy that was there before comes back.
+/// Only for the one who has the setup's turn: what an interrupted update left is replaced.
+fn copy(me: &Path, to: &Path, matches: impl Fn(&Path, &Path) -> bool) -> u32 {
     if same(me, to) { return DONE; }
-    let (new, old) = (to.with_file_name("shimatsu.new.exe"), to.with_file_name(format!("shimatsu.old{}.exe", std::process::id())));
-    if !to.parent().is_some_and(plain) || [&new, &old].iter().any(|f| !matches!(std::fs::symlink_metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound)) { return COPY; }
+    let free = |f: &Path| matches!(std::fs::symlink_metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    let new = to.with_file_name("shimatsu.new.exe");
+    if !to.parent().is_some_and(plain) { return COPY; }
+    // An ordinary file by that name in our own folder is half a copy. Anything else isn't ours.
+    if !free(&new) && !(std::fs::symlink_metadata(&new).is_ok_and(|m| m.is_file()) && patient(|| std::fs::remove_file(&new))) { return COPY; }
+    let Some(old) = (0..100).map(|n| to.with_file_name(format!("shimatsu.old{}.exe", std::process::id().saturating_add(n)))).find(|f| free(f)) else { return COPY };
     if to.parent().is_none_or(|d| std::fs::create_dir_all(d).is_err()) { return COPY; }
     let stage = || -> std::io::Result<()> {
         let mut input = std::fs::File::open(me)?;
@@ -195,13 +199,17 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
         std::io::copy(&mut input, &mut output)?;
         output.sync_all()
     };
-    if stage().is_err() { return COPY; }
+    if stage().is_err() { let _ = std::fs::remove_file(&new); return COPY; }
     // A running copy can't be overwritten, but it can be renamed; Windows removes it at the next restart.
     let had = to.exists();
     let moved = !had || patient(|| std::fs::rename(to, &old));
     let placed = moved && patient(|| std::fs::rename(&new, to));
-    if placed && runs(to) {
-        if had && std::fs::remove_file(&old).is_err() { at_restart(&old); }
+    if placed && matches(me, to) {
+        // The copy from before, and what earlier updates put aside.
+        for f in to.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().to_lowercase();
+            if name.starts_with("shimatsu.old") && ours(&name) && f.file_type().is_ok_and(|t| t.is_file()) && std::fs::remove_file(f.path()).is_err() { at_restart(&f.path()); }
+        }
         return DONE;
     }
     if placed { let _ = patient(|| std::fs::rename(to, &new)); }
@@ -211,17 +219,21 @@ fn copy(me: &Path, to: &Path, runs: impl Fn(&Path) -> bool) -> u32 {
     if placed { BLOCKED } else { COPY }
 }
 
+/// Only one setup works at a time, whoever at this PC started it.
+fn turn() -> Option<crate::turn::Turn> { crate::turn::wait("Global\\Shimatsu.Setup", 10_000) }
+
 fn install(h: HWND, desktop: bool, menus: bool) -> u32 {
     let Some(exe) = installed() else { return COPY };
     if !locations(&exe) { return UNSAFE_PATH; }
     step(h, 0);
+    let Some(_turn) = turn() else { return BUSY };
     if !close_open() { return BUSY; }
     // The part in the tray goes too. `after` starts it again, whatever comes of this.
     tray::close();
     let here = std::env::current_exe().is_ok_and(|e| same(&e, &exe));
     if !here {
         let Some((me, held)) = shimatsu_remove::run::hold() else { return COPY };
-        let done = copy(&me, &exe, runs);
+        let done = copy(&me, &exe, arrived);
         unsafe { CloseHandle(held); }
         if done != DONE { return done; }
     }
@@ -244,6 +256,7 @@ fn remove(h: HWND, data: bool) -> u32 {
     let Some(exe) = installed() else { return COPY };
     if !locations(&exe) || !plain(&PathBuf::from(show(&shimatsu_remove::helper::admin_box()))) { return UNSAFE_PATH; }
     step(h, 0);
+    let Some(_turn) = turn() else { return BUSY };
     if !close_open() { return BUSY; }
     tray::close();
     // The administrator's box first: if it can't be emptied, nothing else has gone yet.
@@ -357,9 +370,8 @@ fn link(at: &Path, exe: &Path) -> bool {
 }
 
 /// The starts that show no window: the administrator's, `--install <window> <desktop> <menus>` or `--remove <window> <data>`,
-/// each choice 0 or 1, and the one that only proves the file can run.
+/// each choice 0 or 1.
 pub fn from_args(a: &[String]) -> Option<u32> {
-    if a.get(1).is_some_and(|a| a == PROVE) { return Some(YES); }
     if a.get(1).is_some_and(|a| a == LEAVE) { return Some(forget_after(a.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0) as HWND, leave)); }
     if a.get(1).is_some_and(|a| a == FORGET) { return Some(forget_after(a.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0) as HWND, forget)); }
     let first = a.get(1).filter(|a| *a == "--install" || *a == "--remove")?;
@@ -451,9 +463,9 @@ fn explain(code: Option<u32>, mode: Mode) -> &'static str {
         (Some(DONE), _) => "",
         (Some(UNSAFE_PATH), _) => "Setup stopped. A folder is linked or could not be checked.",
         (None, _) => "Nothing changed: Windows didn't get an administrator's OK.",
-        (Some(BUSY), _) => "Nothing changed: Shimatsu is open and in the middle of something. Let it finish, then try again.",
+        (Some(BUSY), _) => "Nothing changed: Shimatsu, or another setup of it, is in the middle of something. Let it finish, then try again.",
         (Some(COPY), Mode::Install) => "Nothing changed: Shimatsu couldn't be copied to Program Files.",
-        (Some(BLOCKED), _) => "Nothing changed: the copy in Program Files didn't run. An antivirus may have stopped it.",
+        (Some(BLOCKED), _) => "Nothing changed: the new copy didn't arrive whole in Program Files. An antivirus may have stopped it.",
         (Some(LIST), _) => "Shimatsu was copied, but Windows didn't add it to Installed apps. Try again.",
         (Some(_), Mode::Install) => "Setup stopped before it was done. An antivirus may have ended it.",
         (Some(BOX), Mode::Remove) => "Shimatsu is still here: the box couldn't be emptied. Leave that choice off to remove Shimatsu and keep the box.",
@@ -1155,11 +1167,61 @@ mod tests {
         let (me, to) = (d.join("new setup.exe"), d.join("shimatsu.exe"));
         std::fs::write(&me, "new").unwrap();
         std::fs::write(&to, "old").unwrap();
-        assert_eq!(copy(&me, &to, |_| false), BLOCKED);
+        assert_eq!(copy(&me, &to, |_, _| false), BLOCKED);
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
-        assert_eq!(copy(&me, &to, |_| true), DONE);
+        assert_eq!(copy(&me, &to, |_, _| true), DONE);
         assert_eq!(std::fs::read(&to).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "nothing of it stays behind");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// A power cut or an antivirus stopped an update halfway: the next one works all the same.
+    #[test]
+    fn what_an_interrupted_update_left_is_no_obstacle() {
+        let d = temp("half");
+        let (me, to, new) = (d.join("new setup.exe"), d.join("shimatsu.exe"), d.join("shimatsu.new.exe"));
+        std::fs::write(&me, "new").unwrap();
+        std::fs::write(&new, "ne").unwrap();
+        // It stopped between the two names: only the old copy, put aside, is there.
+        std::fs::write(d.join("shimatsu.old5.exe"), "old").unwrap();
+        assert_eq!(copy(&me, &to, same_bytes), DONE);
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2, "and it's cleaned up");
+        // A folder by that name isn't ours: nothing is touched.
+        std::fs::create_dir(&new).unwrap();
+        std::fs::write(new.join("a.txt"), "x").unwrap();
+        std::fs::write(&me, "newer").unwrap();
+        assert_eq!(copy(&me, &to, same_bytes), COPY);
+        assert!(new.join("a.txt").exists() && std::fs::read(&to).unwrap() == b"new");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    /// The disk is full, or the setup can't be read to its end.
+    #[test]
+    fn a_copy_that_stops_halfway_leaves_nothing_behind() {
+        let d = temp("stops");
+        let (me, to) = (d.join("new setup.exe"), d.join("shimatsu.exe"));
+        std::fs::write(&me, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        let held = std::fs::File::open(&me).unwrap();
+        held.lock().unwrap();
+        assert_eq!(copy(&me, &to, same_bytes), COPY);
+        drop(held);
+        assert_eq!(std::fs::read(&to).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    #[test]
+    fn a_copy_is_compared_to_its_last_byte() {
+        let d = temp("bytes");
+        let (a, b) = (d.join("a"), d.join("b"));
+        let mut v = vec![7u8; 300_000];
+        std::fs::write(&a, &v).unwrap();
+        std::fs::write(&b, &v).unwrap();
+        assert!(same_bytes(&a, &b));
+        v[299_999] = 8;
+        std::fs::write(&b, &v).unwrap();
+        assert!(!same_bytes(&a, &b));
+        std::fs::write(&b, &v[..299_999]).unwrap();
+        assert!(!same_bytes(&a, &b) && !same_bytes(&a, &d.join("gone")));
         std::fs::remove_dir_all(d).unwrap();
     }
     /// With administrator rights the same file is started again without a question. Nobody may have swapped it.

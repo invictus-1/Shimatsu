@@ -18,6 +18,7 @@ mod scene;
 mod setup;
 mod theme;
 mod tray;
+mod turn;
 mod ui;
 mod update;
 
