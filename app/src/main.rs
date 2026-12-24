@@ -59,6 +59,12 @@ pub fn app_icons() -> (HICON, HICON) {
         (icon(SM_CXICON, SM_CYICON), icon(SM_CXSMICON, SM_CYSMICON))
     }
 }
+/// How a window comes back that is only a button on the taskbar, or that something hid.
+fn forward(small: bool, seen: bool) -> Option<SHOW_WINDOW_CMD> { if small { Some(SW_RESTORE) } else if !seen { Some(SW_SHOW) } else { None } }
+#[test]
+fn a_second_start_brings_back_a_hidden_window() {
+    assert_eq!([forward(false, false), forward(true, true), forward(true, false), forward(false, true)], [Some(SW_SHOW), Some(SW_RESTORE), Some(SW_RESTORE), None]);
+}
 /// Two windows would want the same box. The open one comes forward and does what was asked. No if there is none.
 unsafe fn pass_on(what: usize, path: &str) -> bool {
     use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -391,7 +397,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let p: Vec<u16> = b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
             // A demo can't do any of it. Then the one that asks opens a window of its own.
             if with(h, |a| a.is_live()) == Some(false) { return 0; }
-            if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); }
+            if let Some(how) = forward(IsIconic(h) != 0, IsWindowVisible(h) != 0) { ShowWindow(h, how); }
             SetForegroundWindow(h);
             TAKEN.set(Some(GetTickCount()));
             asked(h, d.dwData, String::from_utf16_lossy(&p));
@@ -449,6 +455,8 @@ fn main() {
     let demo = args.iter().any(|a| a == "--demo");
     let after = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
     let (what, path) = if let Some(p) = after("--watch") { (WATCH, p) } else if let Some(p) = after("--remove-link") { (LINK, p) } else if args.get(1).is_some_and(|a| a == tray::NOTED) { (NOTED, args.get(2).cloned().unwrap_or_default()) } else if args.iter().any(|a| a == "--settings") { (SETTINGS, String::new()) } else { (FRONT, String::new()) };
+    // From before the look until the window is there, no other start looks. A window that takes long holds nobody up.
+    let turn = if demo { None } else { turn::wait("Local\\Shimatsu.Open", 2000) };
     if !demo && unsafe { pass_on(what, &path) } { return; }
     let ended = !demo && keep_log();
     if !demo { tray::tell_trouble(); tray::revive(); }
@@ -508,6 +516,7 @@ fn main() {
         // Opened by the person, so never as only a button on the taskbar, even if it was closed minimized.
         ShowWindow(h, if max { SW_SHOWMAXIMIZED } else { SW_SHOW });
         UpdateWindow(h);
+        drop(turn);
         if !demo { asked(h, what, path); }
         let mut msg: MSG = std::mem::zeroed();
         let mut last = Instant::now();

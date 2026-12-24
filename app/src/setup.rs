@@ -144,6 +144,11 @@ fn now_of(born: &str, there: bool, v: &str) -> Now {
     match (n.next().flatten(), n.next().flatten()) { (Some(a), Some(b)) if v != born => if (a, b) < (1, 1) { Now::Before } else { Now::Other }, _ => Now::Same }
 }
 pub fn open_window() -> HWND { unsafe { FindWindowW(crate::CLASS, null()) } }
+fn open_windows() -> Vec<HWND> {
+    let (mut v, mut h) = (vec![], null_mut());
+    while v.len() < 50 { h = unsafe { FindWindowExW(null_mut(), h, crate::CLASS, null()) }; if h.is_null() { break; } v.push(h); }
+    v
+}
 
 // ---- the work, as administrator ----
 
@@ -151,14 +156,17 @@ fn step(h: HWND, n: usize) { if !h.is_null() { unsafe { PostMessageW(h, WM_STEP,
 /// Asks an open Shimatsu to close and waits a moment. No if it's in the middle of something.
 fn close_open() -> bool {
     unsafe {
-        for i in 0..80 {
-            let h = open_window();
-            if h.is_null() { return true; }
-            if i == 0 {
+        let mut asked: Vec<HWND> = vec![];
+        for _ in 0..80 {
+            let all = open_windows();
+            if all.is_empty() { return true; }
+            // There may be more than one, and any of them may be at work. All are asked before the first is closed.
+            let new: Vec<HWND> = all.into_iter().filter(|h| !asked.contains(h)).collect();
+            for &h in &new {
                 let mut busy = 0usize;
                 if SendMessageTimeoutW(h, WM_BUSY, 0, 0, SMTO_ABORTIFHUNG, 2000, &mut busy) != 0 && busy == 1 { return false; }
-                PostMessageW(h, WM_CLOSE, REPLACING, 0);
             }
+            for h in new { PostMessageW(h, WM_CLOSE, REPLACING, 0); asked.push(h); }
             std::thread::sleep(Duration::from_millis(50));
         }
         // It doesn't answer. Its file can be put aside all the same.
@@ -944,6 +952,7 @@ pub fn run(mode: Mode, quiet: bool, theme: usize, still: Option<()>) -> i32 {
         return c.map_or(1, |c| c as i32);
     }
     // One setup window is enough: a second start brings the first forward.
+    let turn = crate::turn::wait("Local\\Shimatsu.SetupWindow", 2000);
     unsafe { let h = FindWindowW(w!("ShimatsuSetup"), null()); if !h.is_null() { if IsIconic(h) != 0 { ShowWindow(h, SW_RESTORE); } SetForegroundWindow(h); return 0; } }
     unsafe {
         let mut s = Setup::new(mode, fitting(null_mut(), GetDpiForSystem() as f32 / 96.0), theme);
@@ -969,6 +978,7 @@ pub fn run(mode: Mode, quiet: bool, theme: usize, still: Option<()>) -> i32 {
         SetWindowPos(h, null_mut(), x, y, cw, ch, SWP_NOZORDER | SWP_FRAMECHANGED);
         ShowWindow(h, SW_SHOWNORMAL);
         SetForegroundWindow(h);
+        drop(turn);
         let mut msg: MSG = std::mem::zeroed();
         let mut last = Instant::now();
         loop {
