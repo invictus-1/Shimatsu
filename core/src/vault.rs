@@ -610,8 +610,16 @@ impl Vault {
                 let item = &self.jobs[j].items[n];
                 let new = Item::new(item.what.clone(), true, "Made way when something older was put back.");
                 let (title, program) = (format!("{MADE_WAY}{}", self.jobs[j].title.trim_start_matches(MADE_WAY)), self.jobs[j].program.clone());
-                let k = self.go(&title, program.as_deref(), vec![new], now, true, false)?;
-                r = match &self.jobs[k].items[0].state { State::Boxed => self.put_back(&world, j, n), State::Stays(why) => Err(No::Failed(why.clone())), _ => Err(No::Taken) };
+                r = self.go(&title, program.as_deref(), vec![new], now, true, false).and_then(|k| match &self.jobs[k].items[0].state {
+                    State::Boxed => {
+                        let r = self.put_back(&world, j, n);
+                        // The old one can't come after all: the newer one goes back to its place. If that fails too, both are in the box.
+                        if r.is_err() && self.jobs[j].items[n].state == State::Boxed { let _ = self.put_back(&world, k, 0); }
+                        r
+                    }
+                    State::Stays(why) => Err(No::Failed(why.clone())),
+                    _ => Err(No::Taken),
+                });
             }
             out.push((n, r));
         }
