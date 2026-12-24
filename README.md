@@ -34,7 +34,7 @@ Shimatsu does three things differently:
 |---|---|
 | ![Setup: a moon over rooftops, and two choices](docs/setup.png) | ![Setup is finished](docs/setup-ready.png) |
 
-Shimatsu isn't signed with a paid certificate, so Windows may warn you the first time. Choose **More info**, then **Run anyway**. [What an antivirus may say](#if-your-antivirus-says-something).
+Shimatsu isn't signed with a paid certificate, so Windows may warn you the first time. Choose **More info**, then **Run anyway**. **Some antivirus programs also flag it, wrongly as far as we know:** [which ones, and why](#if-your-antivirus-says-something).
 
 To update, press **Check now** under Updates in Settings, or run a newer setup. To remove Shimatsu, use Windows' Installed apps. The box stays unless you tick **Also empty the box**.
 
@@ -127,10 +127,19 @@ The window runs without them. The first time you remove something that needs the
 
 ## If your antivirus says something
 
-An uninstaller does things that malware does too: it deletes files, and changes the registry and what starts with Windows. Shimatsu is also new and has no paid certificate, so a scanner may guess wrong.
+**Some antivirus programs flag Shimatsu. We believe they are wrong.** On 23 December 2026, 6 of the 68 scanners on VirusTotal flagged version 1.3.3:
 
-- Only get Shimatsu from [this page's releases](https://github.com/invictus-1/Shimatsu/releases). Each release lists a SHA-256 code, and `Get-FileHash` with that file in PowerShell should show the same one.
-- Never turn your antivirus off for it. If you're unsure, don't run it.
+| Scanner | What it says |
+|---|---|
+| Kaspersky | `HEUR:Exploit.Win32.PolarBear.f` |
+| Avast, AVG | `Win64:MalwareX-gen [Expl]` |
+| Avira, F-Secure | `EXP/W64.MalwareX` |
+| APEX | `Malicious` |
+
+- **Why it happens:** an uninstaller does things that malware does too. It deletes files, changes the registry, services and scheduled tasks, and watches what new programs change if you turn that on. Names like these mostly stand for a guess from how a program looks, and Shimatsu is new and has no paid certificate.
+- **What we did about it:** we built it again and again with different parts left out, to find what sets the scanners off. Kaspersky's warning began when Shimatsu learned to watch by itself (1.2.0), but none of the parts we left out made it go away.
+- **What you can do:** the whole code is here, so you can read it and [build it yourself](#building-it). Only get Shimatsu from [this page's releases](https://github.com/invictus-1/Shimatsu/releases). Each release lists a SHA-256 code, and `Get-FileHash` with that file in PowerShell should show the same one.
+- **Never turn your antivirus off for it.** If yours blocks Shimatsu, or you're unsure, don't run it.
 
 ## Your privacy
 
