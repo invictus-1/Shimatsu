@@ -408,7 +408,7 @@ mod tests {
     fn reads_a_shortcut() {
         let f = std::env::temp_dir().join(format!("shimatsu {}.lnk", std::process::id()));
         let ps = format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath=\"$env:windir\\System32\\PING.EXE\";$s.Arguments='-n 1 localhost';$s.Save()", f.display());
-        assert!(std::process::Command::new("powershell").args(["-NoProfile", "-Command", &ps]).status().unwrap().success());
+        assert!(std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("powershell"), 0x0800_0000).args(["-NoProfile", "-Command", &ps]).status().unwrap().success());
         let got = shortcut(&std::fs::read(&f).unwrap());
         let _ = std::fs::remove_file(&f);
         let (t, a) = got.unwrap();

@@ -576,7 +576,7 @@ fn a_linked_folder_is_left_alone() {
     for n in ["problems.txt", "problems.tmp", "open.txt"] {
         fs::write(outside.join(n), SECRETS[0]).unwrap();
     }
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&dir).arg(&outside).output().unwrap().status.success());
+    assert!(std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("cmd"), 0x0800_0000).args(["/c", "mklink", "/J"]).arg(&dir).arg(&outside).output().unwrap().status.success());
     let mut l = Log::load(&dir);
     assert!(!l.opened() && !l.on);
     assert!(!l.turn(true) && !l.clear());

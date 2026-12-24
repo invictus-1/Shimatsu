@@ -127,7 +127,7 @@ fn a_new_link_to_an_old_folder() {
     put(&old.join("mine.dat")); aged(&old.join("mine.dat"), 400 * HOUR); aged(&old, 400 * HOUR);
     let (t, mut log) = start();
     let link = d.0.join("Lantern");
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&old).output().unwrap().status.success());
+    assert!(std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("cmd"), 0x0800_0000).args(["/c", "mklink", "/J"]).arg(&link).arg(&old).output().unwrap().status.success());
     log.read(windows_now());
     let text: String = log.text().lines().map(|l| if l.starts_with("drive") { format!("{} {}\n", l.rsplit_once(' ').unwrap().0, windows_now() + 5 * SECOND) } else { format!("{l}\n") }).collect();
     let r = records(&books(t, vec![]), &[entry("L", windows_now())], &Log::parse(&text), &[program("Lantern", "L", Some(&link))], &told(vec![setup(r"C:\x\setup.exe", t)]), &[]).0;

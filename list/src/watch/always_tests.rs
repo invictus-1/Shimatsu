@@ -84,7 +84,7 @@ fn a_renamed_old_folder_is_not_new() {
 fn a_home_behind_a_junction_is_still_its_home() {
     let d = room("junction");
     std::fs::create_dir(d.join("Real")).unwrap();
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(d.join("Link")).arg(d.join("Real")).output().unwrap().status.success());
+    assert!(std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("cmd"), 0x0800_0000).args(["/c", "mklink", "/J"]).arg(d.join("Link")).arg(d.join("Real")).output().unwrap().status.success());
     let start = windows_now();
     let mut log = Log::begin(start);
     std::thread::sleep(Duration::from_millis(1100));

@@ -1078,7 +1078,7 @@ mod tests {
         use std::{fs, os::windows::fs::OpenOptionsExt};
         const OURS: [&str; 3] = ["problems.txt", "problems.tmp", "open.txt"];
         let top = std::env::temp_dir().join(format!("shimatsu-log-test-{}", std::process::id()));
-        let link = |at: &Path, to: &Path| assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
+        let link = |at: &Path, to: &Path| assert!(std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new("cmd"), 0x0800_0000).args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
         let fill = |d: &Path| { fs::create_dir_all(d).unwrap(); for f in OURS { fs::write(d.join(f), "x").unwrap(); } };
         let all = |d: &Path| OURS.iter().all(|f| d.join(f).is_file());
         // The plain case: the folder goes, and the one around it only if it's empty.
@@ -1159,7 +1159,7 @@ mod tests {
         let exe = d.join("shimatsu.exe");
         std::fs::copy(ping(), &exe).unwrap();
         std::fs::write(d.join("shimatsu.old5.exe"), "x").unwrap();
-        let mut c = std::process::Command::new(&exe).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let mut c = std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new(&exe), 0x0800_0000).args(["-n", "30", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
         assert!(vacate(&d, &aside) && !d.exists());
         c.kill().unwrap();
         c.wait().unwrap();
@@ -1243,7 +1243,7 @@ mod tests {
         std::fs::rename(&aside, &exe).unwrap();
         let (p, h) = shimatsu_remove::run::hold().unwrap();
         assert!(same(&p, &exe) && std::fs::rename(&exe, &aside).is_err());
-        assert!(std::process::Command::new(&p).arg("--list").stdout(std::process::Stdio::null()).status().unwrap().success(), "held, it can still be started");
+        assert!(std::os::windows::process::CommandExt::creation_flags(&mut std::process::Command::new(&p), 0x0800_0000).arg("--list").stdout(std::process::Stdio::null()).status().unwrap().success(), "held, it can still be started");
         unsafe { CloseHandle(h); }
     }
     #[test]

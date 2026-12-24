@@ -13,7 +13,9 @@
 //! - service: runs as a made-up Windows service until it's asked to stop.
 //! - hold <file>: keeps the file open, with a window, until it's asked to close, like a program with a document open.
 #![windows_subsystem = "windows"]
-use std::{process::Command, time::Duration};
+use std::{os::windows::process::CommandExt, process::Command, time::Duration};
+/// A console command it starts gets no window: this program has no console, so Windows would open one for each.
+const NO_WINDOW: u32 = 0x0800_0000;
 
 fn main() {
     // A service runs as SYSTEM, so it can't ask who's logged on. The sandbox's own folders say where it is.
@@ -48,12 +50,12 @@ fn main() {
         "browser" => {
             let page = format!(r"C:\fakelog\bye-{}.html", std::process::id());
             let _ = std::fs::write(&page, "<title>Sorry to see you go</title><h1>Sorry to see you go</h1>");
-            let _ = Command::new(r"C:\Windows\System32\cmd.exe").args(["/c", "start", "", &page]).spawn();
+            let _ = Command::new(r"C:\Windows\System32\cmd.exe").creation_flags(NO_WINDOW).args(["/c", "start", "", &page]).spawn();
             std::thread::sleep(Duration::from_millis(500));
             work(&home, &key, &settings);
         }
         "explorer" => {
-            let _ = Command::new(r"C:\Windows\System32\taskkill.exe").args(["/f", "/im", "explorer.exe"]).output();
+            let _ = Command::new(r"C:\Windows\System32\taskkill.exe").creation_flags(NO_WINDOW).args(["/f", "/im", "explorer.exe"]).output();
             std::thread::sleep(Duration::from_millis(1000));
             let _ = Command::new(r"C:\Windows\explorer.exe").spawn();
             std::thread::sleep(Duration::from_millis(500));
@@ -84,7 +86,7 @@ fn work(home: &str, key: &str, settings: &str) {
         for e in rd.flatten() { let p = e.path(); if p.is_dir() { let _ = std::fs::remove_dir_all(&p); } else { let _ = std::fs::remove_file(&p); } }
     }
     let _ = std::fs::remove_dir(home);
-    for k in [key, settings] { if !k.is_empty() { let _ = Command::new(r"C:\Windows\System32\reg.exe").args(["delete", k, "/f"]).output(); } }
+    for k in [key, settings] { if !k.is_empty() { let _ = Command::new(r"C:\Windows\System32\reg.exe").creation_flags(NO_WINDOW).args(["delete", k, "/f"]).output(); } }
 }
 
 mod service {

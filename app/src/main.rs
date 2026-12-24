@@ -2,7 +2,8 @@
 
 //! Shimatsu 始末, the App Uninstaller. `--demo` shows made-up programs only and changes nothing.
 //! The window is drawn the way Saihai's is: one bitmap, our own title bar, Windows' own borders.
-#![windows_subsystem = "windows"]
+// Not the tests: without a console, Windows opens a Terminal for every small command they start.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod access;
 mod art;

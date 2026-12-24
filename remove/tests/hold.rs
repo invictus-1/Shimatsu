@@ -7,7 +7,7 @@ use windows_sys::Win32::{Foundation::*, System::{Diagnostics::Debug::GetErrorMod
 
 fn child(exe: &Path, what: &str, flags: u32) -> String {
     use std::os::windows::process::CommandExt;
-    let o = Command::new(exe).args(["--exact", "the_other_side", "--nocapture"]).env("HOLD_TEST", what).creation_flags(flags).output().unwrap();
+    let o = Command::new(exe).args(["--exact", "the_other_side", "--nocapture"]).env("HOLD_TEST", what).creation_flags(flags | CREATE_NO_WINDOW).output().unwrap();
     let s = String::from_utf8_lossy(&o.stdout).to_string();
     s.lines().find_map(|l| l.split_once("said: ").map(|l| l.1.to_string())).unwrap_or(format!("nothing: {s}"))
 }
