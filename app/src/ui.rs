@@ -352,7 +352,7 @@ fn item_of(r: usize, i: usize, f: &shimatsu_list::find::Found, program: &str) ->
         Thing::Task(s) => (last(s), format!("Scheduled task, {s}"), false),
     };
     let warn = match f.group {
-        G::Certain if !f.ticked => "Not ticked, because it may hold your own things. Tick it only if you want it gone.".into(),
+        G::Certain if !f.ticked => format!("Not ticked, because it may hold more than {program}'s own things. Tick it only if you want it gone."),
         G::Probably => format!("Not ticked, because nothing proves it's {program}'s."),
         G::Yours => "Not ticked, because it's yours. Tick it only if you want it gone.".into(),
         G::Shared => "Another program still uses it, so it stays.".into(),

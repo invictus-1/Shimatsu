@@ -34,6 +34,9 @@ pub struct World {
 /// Folders people and stores keep whole collections of programs in. On any drive, right at the top.
 const SHELVES: [&str; 20] = ["PROGRAM FILES", "PROGRAM FILES (X86)", "PROGRAMDATA", "USERS", "WINDOWSAPPS", "GAMES", "MY GAMES", "PROGRAMS", "APPS", "APPLICATIONS", "SOFTWARE", "TOOLS", "PORTABLE", "PORTABLEAPPS", "STEAM", "STEAMLIBRARY", "XBOXGAMES", "EPIC GAMES", "GOG GAMES", "BACKUP"];
 
+/// Is this such a folder? Then what is in it says nothing about whose it is.
+pub fn shelf(path: &[u16]) -> bool { split(path).is_ok_and(|s| s.len() == 2 && SHELVES.iter().any(|x| up(s[1]) == w(x))) }
+
 /// Is this entry one of the program's own? `program` holds the full names of its entries with a zero between them,
 /// or a single own name.
 pub fn own(program: Option<&[u16]>, entry: &[u16]) -> bool {
@@ -100,7 +103,7 @@ impl World {
         if deepest(&self.closed) > deepest(&self.open) || (within(&p, &self.windows) && deepest(&self.open) == 0) { return Err(No::Windows); }
         // Every drive has these at its top.
         if ["$RECYCLE.BIN", "SYSTEM VOLUME INFORMATION", "RECOVERY", "$WINREAGENT", "BOOT", "EFI", "WINDOWS"].iter().any(|s| up(parts[1]) == w(s)) && deepest(&self.open) == 0 { return Err(No::Windows); }
-        if parts.len() == 2 && SHELVES.iter().any(|s| name == w(s)) { return Err(No::Place); }
+        if shelf(path) { return Err(No::Place); }
         if within(&p, &self.users) {
             let public = join(&self.users, &w("PUBLIC"));
             if !within(&p, &self.me) && !within(&p, &public) { return Err(No::OtherPerson); }

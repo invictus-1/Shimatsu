@@ -3,6 +3,7 @@
 //! Made-up cases for lists that were kept: what they say later, when the PC has gone on.
 use super::*;
 use crate::watch::{photo::mark_of, Auto, Entry, What as W};
+use shimatsu_core::reg::{self, Node};
 use std::path::{Path, PathBuf};
 
 struct Room(PathBuf);
@@ -90,6 +91,77 @@ fn a_folder_called_like_another_installed_program_stays() {
     let l = rec(Auto::Seen, "P312", vec![e(&d, Sure::Certain), e(&f, Sure::Certain)]);
     let v = find_with(&me, &[other], &s, &world(), Some(&l));
     assert_eq!((at(&v, &d).group, at(&v, &d).ticked), (Group::Shared, false), "{}", at(&v, &d).says);
+}
+fn dir(p: &Path, name: &str, maker: &str) -> scan::Dir { scan::Dir { path: n(p), name: name.into(), maker: maker.into(), spot: Spot::AppData, place: "Roaming".into() } }
+/// "Kite" by Kite is removed, "Kite Notes" by Kite stays. The folder "Kite" may be the maker's, with both programs' settings.
+#[test]
+fn a_folder_or_key_called_like_another_ones_maker_is_not_ticked() {
+    let r = Room::new("makers");
+    let home = r.0.join("Programs").join("Kite");
+    let d = r.0.join("Roaming").join("Kite");
+    r.put(r"Roaming\Kite\settings.json", &format!("path={}", home.display()));
+    let root = w(&format!(r"\REGISTRY\USER\{}\Software\Shimatsu made-up maker {}", reg::my_sid(), std::process::id()));
+    struct Gone(Name);
+    impl Drop for Gone { fn drop(&mut self) { if let Ok(k) = Node::read(None, &self.0, READ) { let _ = k.remove(None, READ); } } }
+    let _gone = Gone(root.clone());
+    let k = join(&root, &w("Kite"));
+    Key::create(None, &root, &[], 0, READ).unwrap();
+    Key::create(None, &k, &[], 0, READ).unwrap().0.set(&w("Path"), 1, &reg::bytes(&w(&format!("{}\0", home.display())))).unwrap();
+    let s = Scan { dirs: vec![dir(&d, "Kite", "")], keys: vec![(k.clone(), "Kite".into(), String::new())], ..Scan::default() };
+    let t = World::usual("Q:", "Mika", &reg::my_sid());
+    let me = Who { makers: vec!["kite".into()], ..who("Kite", "Kite", Some(&home)) };
+    let notes = Who { makers: vec!["kite".into()], ..who("Kite Notes", "KiteNotes", None) };
+    let alone = find(&me, &[], &s, &t);
+    assert_eq!(alone.iter().filter(|f| f.ticked).count(), 2, "{alone:?}");
+    let both = find(&me, &[notes], &s, &t);
+    assert_eq!(both.len(), 2, "still shown");
+    assert!(both.iter().all(|f| !f.ticked && f.says.contains("Kite Notes")), "{both:?}");
+}
+/// A setup that wrote "D:\\Games" as its folder: what names a file in there may be any other game's.
+#[test]
+fn what_names_a_folder_of_many_programs_is_not_ticked() {
+    let me = who("Lantern", "Lantern", Some(Path::new(r"Q:\Games")));
+    let thing = |n: &str| Thing::Value(w(&format!(r"\REGISTRY\USER\{}\Software\Microsoft\Windows\CurrentVersion\Run", "S-1-5-21-1-2-3-1001")), w(n));
+    let s = Scan { refs: vec![scan::Ref { thing: thing("Kite"), text: r"Q:\GAMES\KITE\KITE.EXE".into(), what: scan::What::Run }], ..Scan::default() };
+    let v = find(&me, &[], &s, &world());
+    assert_eq!(v.len(), 1, "still shown");
+    assert!(!v[0].ticked, "{}", v[0].says);
+    let v = find(&who("Kite", "Kite", Some(Path::new(r"Q:\Games\Kite"))), &[], &s, &world());
+    assert!(v[0].ticked, "its own folder is proof");
+}
+/// Many made-up programs, each looked at with the choice before 2026-12-23 and with the one since: the same things are
+/// shown, and nothing that wasn't ticked before is ticked now.
+#[test]
+fn nothing_is_ticked_that_was_not_ticked_before() {
+    let r = Room::new("compare");
+    let (names, makers) = (["Kite", "Kite Notes", "Lantern"], ["", "kite", "lantern"]);
+    let homes = [r.0.join(r"Programs\Kite"), PathBuf::from(r"Q:\Games"), PathBuf::from(r"Q:\Games\Kite")];
+    let mut dirs = vec![];
+    for (i, h) in homes.iter().enumerate() {
+        for n in ["Kite", "Lantern"] { for m in ["", "Kite"] {
+            let f = r.put(&format!(r"Roaming{i}\{m}\{n}\settings.json"), &format!("path={}", h.display()));
+            dirs.push(dir(f.parent().unwrap(), n, m));
+        } }
+    }
+    let refs = homes.iter().enumerate().map(|(i, h)| scan::Ref { thing: Thing::Value(w(r"\REGISTRY\USER\S-1-5-21-1-2-3-1001\Software\Microsoft\Windows\CurrentVersion\Run"), w(&format!("R{i}"))), text: format!(r"{}\KITE.EXE", h.display()).to_uppercase(), what: scan::What::Run }).collect();
+    let listed: Vec<Entry> = dirs.iter().step_by(2).map(|d| e(Path::new(&show(&d.path)), Sure::Certain)).collect();
+    let s = Scan { dirs, refs, ..Scan::default() };
+    let all: Vec<Who> = names.iter().flat_map(|n| makers.iter().map(move |m| (n, m))).flat_map(|(n, m)| homes.iter().map(|h| Some(h.as_path())).chain([None]).map(move |h| Who { makers: Some(m.to_string()).filter(|m| !m.is_empty()).into_iter().collect(), ..who(n, &format!("{n}{m}"), h) })).collect();
+    let (mut looks, mut fewer) = (0, 0);
+    for me in &all { for other in &all { for list in [None, Some(Auto::No), Some(Auto::Seen)] {
+        if me.name == other.name && me.homes == other.homes { continue; }
+        let l = list.map(|a| rec(a, "Lantern", listed.clone()));
+        let look = |old: bool| { OLD_CHOICE.set(old); let v = find_with(me, std::slice::from_ref(other), &s, &world(), l.as_ref()); OLD_CHOICE.set(false); v };
+        let (was, now) = (look(true), look(false));
+        assert_eq!(was.len(), now.len());
+        for f in &now {
+            let w = was.iter().find(|w| w.thing == f.thing).unwrap();
+            assert!(w.ticked || !f.ticked, "{} beside {}: {f:?}", me.name, other.name);
+            fewer += (w.ticked && !f.ticked) as usize;
+        }
+        looks += 1;
+    } } }
+    assert!(looks > 1000 && fewer > 100, "{looks} looks, {fewer} no longer ticked");
 }
 /// Lantern 1 is in the list as {A}. Windows' installer updated it to Lantern 2, {B}. On the Watch page the old list has no
 /// program any more, and "Take it all back" offers everything it names, as `live::show_watched` asks for it.

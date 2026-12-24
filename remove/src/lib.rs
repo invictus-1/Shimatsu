@@ -146,7 +146,7 @@ fn inventory(p: &Program, t: &World) -> (Scan, Vec<Who>) {
 
 /// Adds what a second look found (a package's entry in Windows' list, say) to what the first found. The same thing,
 /// however it's spelled, is shown once: with the careful verdict if either look has one (another program uses it,
-/// or it's yours), otherwise with the one that has proof.
+/// or it's yours), otherwise with the one that has proof. Where both have the same and one wasn't sure enough to tick it, it isn't.
 pub fn merge(found: &mut Vec<Found>, more: Vec<Found>) {
     fn same(a: &Thing, b: &Thing) -> bool {
         match (a, b) {
@@ -159,7 +159,7 @@ pub fn merge(found: &mut Vec<Found>, more: Vec<Found>) {
     let rank = |f: &Found| match f.group { Group::Shared => 0, Group::Yours => 1, Group::Certain => 2, Group::Probably => 3 };
     for m in more {
         match found.iter_mut().find(|f| same(&f.thing, &m.thing)) {
-            Some(f) => if rank(&m) < rank(f) { *f = m; },
+            Some(f) => if (rank(&m), m.ticked) < (rank(f), f.ticked) { *f = m; },
             None => found.push(m),
         }
     }
@@ -356,6 +356,12 @@ mod tests {
         let mut kept = vec![f(r"C:\x", Group::Shared, false)];
         merge(&mut kept, vec![f(r"c:\X", Group::Certain, true)]);
         assert!(!kept[0].ticked, "another program's stays unticked");
+        // Its folder, with another program left in it: one look saw that, the other didn't.
+        for (first, second) in [(true, false), (false, true)] {
+            let mut v = vec![f(r"C:\x", Group::Certain, first)];
+            merge(&mut v, vec![f(r"C:\X", Group::Certain, second)]);
+            assert!(!v[0].ticked, "left unticked on purpose by one of the two looks");
+        }
     }
     #[test]
     fn a_package_goes_through_its_tool() {

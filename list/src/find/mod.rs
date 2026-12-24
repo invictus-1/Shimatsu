@@ -124,6 +124,16 @@ struct Out<'a> {
     tools: Vec<(String, crate::packages::Manager)>,
 }
 
+#[cfg(test)]
+thread_local! { // For the test that compares: choose the way it was before 2026-12-23.
+    static OLD_CHOICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+
+fn careful() -> bool {
+    #[cfg(test)]
+    if OLD_CHOICE.get() { return false; }
+    true
+}
+
 /// The day of a moment counted in seconds since 1970.
 fn day_of(secs: u64) -> String { crate::classic::day(secs.saturating_add(11_644_473_600).saturating_mul(10_000_000)).map_or_else(String::new, day) }
 
@@ -321,8 +331,26 @@ impl<'a> Out<'a> {
         // Automatic watching didn't see who made it: often its name was the proof, and that fits both.
         let saw = note.as_ref().is_some_and(|n| n.0 == Sure::Certain) && self.rec.is_some_and(|r| r.auto == watch::Auto::No);
         if let Some(r) = rival.filter(|_| !saw) { group = Group::Shared; ticked = false; why = format!("{} is called the same and is still installed, so it can't be ticked.", r.name); }
+        // It says it lives in a folder like "D:\\Games". A file in there may be any program's.
+        if ticked && !saw && matches!(proof, Proof::Home | Proof::Points | Proof::Exe(_)) && careful() {
+            if let Some(h) = self.who.homes.iter().find(|h| shimatsu_core::rules::shelf(h)) {
+                ticked = false;
+                why += &format!(" But {name} said it lives in {}, where other programs may live too, so it isn't ticked.", show(h));
+            }
+        }
         let says = format!("{}. {what}. {why}", kind.words());
         self.v.push(Found { thing, kind, group, ticked, bytes: size.0, files: size.1, says });
+    }
+
+    /// What was found since `from` is in a folder or key called like the maker of `x`, which is still installed: some of it
+    /// may be that one's. Shown, but not ticked, unless Shimatsu saw this program's setup make it.
+    fn doubt(&mut self, from: usize, x: Option<&Who>) {
+        let Some(x) = x.filter(|_| careful()) else { return };
+        for i in from..self.v.len() {
+            if !self.v[i].ticked || self.rec.is_some_and(|r| r.auto == watch::Auto::No) && self.since(&self.v[i].thing).is_some_and(|n| n.0 == Sure::Certain) { continue; }
+            self.v[i].ticked = false;
+            self.v[i].says += &format!(" But the maker of {}, which is still installed, is called the same. It may use this too, so it isn't ticked.", x.name);
+        }
     }
 
     /// A folder: what kind it is follows from what's inside.
@@ -502,7 +530,9 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
         let day = who.day.is_some() && l.made == who.day;
         let rival = rival.or(twin.filter(|_| l.mentions));
         let proof = if l.mentions { Proof::Points } else if maker || day { Proof::Hints { maker, day } } else { Proof::Name };
+        let before = o.v.len();
         o.folder(d.path.clone(), d.spot, &d.place, proof, &l, rival);
+        o.doubt(before, others.iter().find(|x| d.maker.is_empty() && x.maker_named(&d.name)));
     }
     // Registry keys named after it.
     for (k, n, m) in &s.keys {
@@ -524,6 +554,7 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
             f.ticked = false;
             f.says = format!("{}. {what}. It also names files of {x}, which is still installed, so it can't be ticked.", Kind::Settings.words());
         }
+        o.doubt(before, others.iter().find(|x| m.is_empty() && x.maker_named(n)));
     }
     // Entries elsewhere in the registry that name its files.
     let mut progids = HashSet::new();
