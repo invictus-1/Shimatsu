@@ -11,7 +11,7 @@ pub const APP: &str = "Shimatsu";
 /// with the folders in `SOURCES`.
 pub const FILES: &[&str] = &[
     "access.rs", "always.rs", "always_tests.rs", "art.rs", "books.rs", "classic.rs", "command.rs", "cut.rs", "demo.rs", "disk.rs", "extensions.rs", "files.rs", "garbage_tests.rs", "gfx.rs", "guard.rs", "held.rs", "helper.rs", "here.rs", "homes_tests.rs", "icons.rs", "journal.rs", "keep.rs", "keep_tests.rs", "kept.rs", "kept_tests.rs", "last_tests.rs", "lib.rs", "lists_tests.rs", "live.rs", "look.rs", "main.rs", "merge_tests.rs", "minimal_tests.rs", "mod.rs",
-    "names.rs", "old.rs", "packages.rs", "photo.rs", "problem_list.rs", "problems.rs", "problems_test.rs", "reg.rs", "rules.rs", "rules_merge.rs", "rules_nasty.rs", "rules_tests.rs", "run.rs", "save.rs", "scan.rs", "scene.rs", "sched.rs", "setup.rs", "size.rs", "stage_tests.rs", "startup.rs", "store.rs", "theme.rs",
+    "names.rs", "old.rs", "packages.rs", "photo.rs", "problem_list.rs", "problems.rs", "problems_test.rs", "reg.rs", "rules.rs", "rules_merge.rs", "rules_nasty.rs", "rules_tests.rs", "run.rs", "save.rs", "scan.rs", "scene.rs", "sched.rs", "settings.rs", "setup.rs", "size.rs", "stage_tests.rs", "startup.rs", "store.rs", "theme.rs",
     "trace.rs", "tray.rs", "turn.rs", "ui.rs", "update.rs", "update_tests.rs", "used.rs", "vault.rs", "watch_page_tests.rs", "weeks_tests.rs", "who.rs",
 ];
 #[cfg(test)]

@@ -15,6 +15,7 @@ mod problem_list;
 mod problems;
 mod save;
 mod scene;
+mod settings;
 mod setup;
 mod theme;
 mod tray;
@@ -222,12 +223,16 @@ fn settings_file(demo: bool) -> Option<PathBuf> {
 fn demo_has_no_settings_file() {
     assert!(settings_file(true).is_none());
 }
+/// The settings are there but couldn't be read, so what this window has isn't what the person chose. It never saves that.
+static UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Should the tray part say what it noted? The window writes that, and only the window.
-pub fn tells() -> bool { settings_file(false).and_then(|p| std::fs::read_to_string(p).ok()).is_none_or(|s| !s.lines().any(|l| l.trim() == "tell=1")) }
+pub fn tells() -> bool { settings_file(false).is_none_or(|p| settings::read(&p).is_some_and(|s| !s.lines().any(|l| l.trim() == "tell=1"))) }
 /// Returns the saved window rectangle and whether it was maximized.
 fn load(a: &mut App, demo: bool) -> (Option<R>, bool) {
     let (mut rect, mut max) = (None, false);
-    let text = settings_file(demo).and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let text = settings_file(demo).map_or(Some(String::new()), |p| settings::read(&p));
+    UNREAD.store(text.is_none(), std::sync::atomic::Ordering::Relaxed);
+    let text = text.unwrap_or_default();
     load_text(a, &text, &mut rect, &mut max);
     (rect, max)
 }
@@ -266,8 +271,8 @@ unsafe fn save(h: HWND) {
     let theme = APP.with(|a| a.try_borrow().ok().and_then(|a| a.as_ref().map(|a| (!a.is_live(), THEMES[a.theme].id, a.prefs.text() + &a.hidden_text()))));
     if let Some((demo, theme, prefs)) = theme {
         let Some(f) = settings_file(demo) else { return };
-        let _ = f.parent().map(std::fs::create_dir_all);
-        if let Err(e) = std::fs::write(f, format!("theme={theme}\nmax={max}\nrect={},{},{},{}\n{prefs}", r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)) { problems::note(problem_list::Problem::SettingsSave, &e); }
+        if UNREAD.load(std::sync::atomic::Ordering::Relaxed) { return; }
+        if let Err(e) = settings::write(&f, &format!("theme={theme}\nmax={max}\nrect={},{},{},{}\n{prefs}", r.left + dx, r.top + dy, r.right - r.left, r.bottom - r.top)) { problems::note(problem_list::Problem::SettingsSave, &e); }
     }
 }
 
@@ -493,6 +498,7 @@ fn main() {
             real.tidy();
             real.daily();
             if ended { real.notice = Some("Last time, Shimatsu ended without closing. Settings has more, under Problems.".into()); }
+            if UNREAD.load(std::sync::atomic::Ordering::Relaxed) { real.notice = Some("Shimatsu couldn't read its settings this time. They stay as they are; what you change now isn't kept.".into()); }
             real.cv.resize(c.right, c.bottom);
             app = real;
         }
