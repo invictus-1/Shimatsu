@@ -129,6 +129,22 @@ fn what_names_a_folder_of_many_programs_is_not_ticked() {
     let v = find(&who("Kite", "Kite", Some(Path::new(r"Q:\Games\Kite"))), &[], &s, &world());
     assert!(v[0].ticked, "its own folder is proof");
 }
+/// A crash dump of "lantern.exe", and another program has a file by that name further down in its folder.
+#[test]
+fn a_dump_of_a_file_another_program_has_too_is_not_ticked() {
+    let r = Room::new("dumps");
+    let home = r.0.join("Lantern");
+    r.put(r"Lantern\lantern.exe", "x");
+    r.put(r"Kite\kite.exe", "x");
+    let dump = r.put(r"Dumps\lantern.exe.5.dmp", "x");
+    let me = Who { exes: vec!["lantern.exe".into()], ..who("Lantern", "Lantern", Some(&home)) };
+    // The second lives around both, and what it finds there is Lantern's own.
+    let others = [who("Kite", "Kite", Some(&r.0.join("Kite"))), who("Shelf", "Shelf", Some(&r.0))];
+    let s = Scan { dumps: vec![(n(&dump), "lantern.exe".into(), scan::What::Started)], ..Scan::default() };
+    assert!(at(&find(&me, &others, &s, &world()), &dump).ticked);
+    r.put(r"Kite\tools\x64\Lantern.exe", "x");
+    assert!(!at(&find(&me, &others, &s, &world()), &dump).ticked);
+}
 /// Many made-up programs, each looked at with the choice before 2026-12-23 and with the one since: the same things are
 /// shown, and nothing that wasn't ticked before is ticked now.
 #[test]

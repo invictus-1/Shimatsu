@@ -631,11 +631,14 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
         if runs.contains(&up(v)) { o.add(Thing::Value(k.clone(), v.clone()), Kind::Notes, Proof::Own("It has the name of the program's startup entry.".into()), "Windows' note whether it may start when you sign in".into(), (0, 0), None); }
     }
     // Crash dumps and reports, and Windows' notes for starting it quicker: by the name of one of its files.
+    let theirs = std::cell::OnceCell::new();
     for (p, exe, what) in &s.dumps {
         if !who.exes.contains(exe) { continue; }
         let stem = exe.trim_end_matches(".exe");
         let common = stem.len() < 4 || ["setup", "install", "update", "launch", "helper", "unins", "service", "crash", "report", "server", "client", "main", "app", "run"].iter().any(|g| stem.contains(g));
         let elsewhere = others.iter().any(|x| x.exes.contains(exe) || x.homes.iter().any(|h| std::path::Path::new(&format!("{}\\{exe}", show(h))).exists()));
+        // Another program's files further down count too. Where there are too many to look through, it may well have one.
+        let elsewhere = elsewhere || !common && careful() && theirs.get_or_init(|| programs_below(who, others)).as_ref().is_none_or(|t| t.contains(exe));
         let proof = if common || elsewhere { Proof::Hints { maker: false, day: false } } else { Proof::Exe(exe.clone()) };
         let (kind, words) = if *what == What::Started { (Kind::Notes, format!("Windows' note for starting {exe} quicker")) } else if show(p).to_lowercase().ends_with(".dmp") { (Kind::Logs, format!("A crash dump of {exe}")) } else { (Kind::Logs, format!("A crash report about {exe}")) };
         let l = look(p, who, false).unwrap_or_default();
@@ -648,6 +651,28 @@ pub fn find_with(who: &Who, others: &[Who], s: &Scan, t: &World, rec: Option<&Re
     if who.keys.is_empty() && rec.is_some_and(|r| !r.keys.is_empty()) { for f in &mut v { f.ticked = false; if f.group == Group::Certain { f.group = Group::Probably; } } }
     v.sort_by(|a, b| (a.kind, a.group, &a.thing).cmp(&(b.kind, b.group, &b.thing)));
     v
+}
+
+/// The names of the programs in the folders of `others` and two levels down, in small letters, without what is in `who`'s own.
+/// None if there are too many files to look through.
+fn programs_below(who: &Who, others: &[Who]) -> Option<HashSet<String>> {
+    let (mut names, mut seen, mut left) = (HashSet::new(), HashSet::new(), 200_000);
+    let mut todo: Vec<(std::path::PathBuf, u8)> = others.iter().flat_map(|x| &x.homes).filter(|h| seen.insert(*h)).map(|h| (show(h).into(), 0)).collect();
+    while let Some((d, depth)) = todo.pop() {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            if left == 0 { return None; }
+            left -= 1;
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() && depth < 2 {
+                let p = e.path();
+                if !who.holds(&up(&w(&p.to_string_lossy()))) { todo.push((p, depth + 1)); }
+            } else if ft.is_file() {
+                let n = e.file_name().to_string_lossy().to_lowercase();
+                if n.ends_with(".exe") { names.insert(n); }
+            }
+        }
+    }
+    Some(names)
 }
 
 /// Everything written in a key and the keys inside it, in capitals, and how many values that was. Not endless.
