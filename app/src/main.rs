@@ -460,7 +460,7 @@ fn main() {
     let turn = if demo { None } else { turn::wait("Local\\Shimatsu.Open", 2000) };
     if !demo && unsafe { pass_on(what, &path) } { return; }
     let ended = !demo && keep_log();
-    if !demo { tray::tell_trouble(); tray::revive(); }
+    if !demo { tray::tell_trouble(); tray::revive(); std::thread::spawn(|| update::sweep(&std::env::temp_dir(), std::time::Duration::from_secs(86_400))); }
     unsafe {
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
         let (rect, max) = load(&mut app, demo);

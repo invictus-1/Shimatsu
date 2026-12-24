@@ -289,6 +289,48 @@ pub fn fetch(r: &Release) -> Result<Receipt, String> {
     Ok(Receipt { path: to, signature: s })
 }
 
+/// Takes away the setups of earlier updates, a day after they were downloaded. Only a folder of the kind `fetch` makes, with
+/// nothing in it but such a setup. One that still runs can't be removed and stays for the next time.
+pub fn sweep(tmp: &std::path::Path, older: std::time::Duration) {
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let ours = |n: &str| n.strip_prefix("shimatsu-update-").and_then(|s| s.split_once('-')).is_some_and(|(a, b)| number(a) && number(b));
+    let setup = |n: &str| n.strip_prefix("Shimatsu-Setup-").and_then(|s| s.strip_suffix(".exe")).is_some_and(|v| v.split('.').count() == 3 && v.split('.').all(number));
+    for e in std::fs::read_dir(tmp).into_iter().flatten().flatten() {
+        // A link isn't a folder here, wherever it leads.
+        if !ours(&e.file_name().to_string_lossy()) || !e.file_type().is_ok_and(|t| t.is_dir()) { continue; }
+        if !e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t > older)) { continue; }
+        let Ok(inside) = std::fs::read_dir(e.path()) else { continue };
+        let inside: Vec<_> = inside.collect();
+        if inside.len() > 1 || !inside.iter().all(|f| f.as_ref().is_ok_and(|f| setup(&f.file_name().to_string_lossy()) && f.file_type().is_ok_and(|t| t.is_file()))) { continue; }
+        for f in inside.into_iter().flatten() { let _ = std::fs::remove_file(f.path()); }
+        // Only if it's empty now.
+        let _ = std::fs::remove_dir(e.path());
+    }
+}
+#[test]
+fn only_old_setups_of_updates_are_swept() {
+    use std::{fs, time::Duration};
+    let tmp = std::env::temp_dir().join(format!("shimatsu sweep {}", std::process::id()));
+    let put = |d: &str, files: &[&str]| { let d = tmp.join(d); fs::create_dir_all(&d).unwrap(); for f in files { fs::write(d.join(f), "x").unwrap(); } };
+    put("shimatsu-update-12-0", &["Shimatsu-Setup-1.4.0.exe"]);
+    put("shimatsu-update-12-1", &[]);
+    let stay = ["shimatsu-update-12-2", "shimatsu-update-12-3", "shimatsu-update-x-0", "shimatsu-update-12", "other"];
+    put(stay[0], &["Shimatsu-Setup-1.4.0.exe", "notes.txt"]);
+    put(stay[1], &["notes.txt"]);
+    for s in &stay[2..] { put(s, &["Shimatsu-Setup-1.4.0.exe"]); }
+    sweep(&tmp, Duration::from_secs(3600));
+    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 7, "all of them are fresh");
+    std::thread::sleep(Duration::from_millis(30));
+    sweep(&tmp, Duration::from_millis(1));
+    let mut left: Vec<String> = fs::read_dir(&tmp).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    left.sort();
+    let mut want = stay.map(String::from);
+    want.sort();
+    assert_eq!(left, want);
+    assert!(tmp.join(stay[0]).join("Shimatsu-Setup-1.4.0.exe").exists());
+    fs::remove_dir_all(tmp).unwrap();
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Receipt { path: PathBuf, signature: Vec<u8> }
 
