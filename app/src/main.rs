@@ -700,7 +700,7 @@ fn shots(dir: PathBuf) {
     snap(&mut a, "filter-susuharai");
     // The settings couldn't be saved: the window asks before anything is uninstalled.
     let mut a = fresh(0);
-    a.stage = Some(live::Stage::Unsaved { name: a.progs[4].name.clone(), why: "The administrator part wasn't allowed.".into() });
+    a.stage = Some(live::Stage::Unsaved { name: a.progs[4].name.clone(), why: "The administrator part wasn't allowed.".into(), ask: 0 });
     snap(&mut a, "unsaved-shinobi");
 }
 

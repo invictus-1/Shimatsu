@@ -31,8 +31,9 @@ pub enum Ask {
     Turn(Entry, bool),
     /// What programs left behind that went long ago. The list before, if it was read already.
     Old,
-    /// The answer to "it's still running", and to "its settings couldn't be saved": go on or not.
-    Hang(bool),
+    /// The answer to "it's still running", and to "its settings couldn't be saved": go on or not. With the number of the
+    /// question that was on the screen: a click answers no other.
+    Hang(bool, u32),
     /// Ask the programs that have leftovers open to close, then try those again.
     CloseAndRetry,
     /// Watch this setup, started with these words after it (only trials give any).
@@ -78,13 +79,13 @@ pub enum Stage {
     /// Its uninstaller runs. Quiet: without its window. Raised: Windows gave it administrator rights.
     Running { name: String, quiet: bool, raised: bool, secs: u64 },
     /// It has run a long time. Can be stopped, unless it has administrator rights.
-    Hung { name: String, waiting: Vec<String>, mins: u64, can_stop: bool },
+    Hung { name: String, waiting: Vec<String>, mins: u64, can_stop: bool, ask: u32 },
     /// Undo couldn't give back its settings, because they couldn't be saved. Nothing was started yet.
-    Unsaved { name: String, why: String },
+    Unsaved { name: String, why: String, ask: u32 },
     /// Windows removes a Store app.
     Store(String),
     /// Steam asks the person; we wait to see it gone.
-    Steam(String),
+    Steam(String, u32),
     /// Looking at what stayed.
     Finding(String),
 }
@@ -260,8 +261,62 @@ impl Track for There<'_> {
     fn can_stop(&self) -> bool { true }
 }
 
+/// What the window wants, one after another. While the worker waits for an answer, other wishes are put aside, not lost.
+struct Asks { rx: mpsc::Receiver<Ask>, aside: std::cell::RefCell<std::collections::VecDeque<Ask>> }
+impl Asks {
+    fn new(rx: mpsc::Receiver<Ask>) -> Asks { Asks { rx, aside: Default::default() } }
+    fn recv(&self) -> Result<Ask, mpsc::RecvError> { let a = self.aside.borrow_mut().pop_front(); a.map_or_else(|| self.rx.recv(), Ok) }
+    fn recv_timeout(&self, d: Duration) -> Result<Ask, mpsc::RecvTimeoutError> { let a = self.aside.borrow_mut().pop_front(); a.map_or_else(|| self.rx.recv_timeout(d), Ok) }
+    fn try_recv(&self) -> Result<Ask, mpsc::TryRecvError> { let a = self.aside.borrow_mut().pop_front(); a.map_or_else(|| self.rx.try_recv(), Ok) }
+    /// The answer to question `ask`, if it comes in time. One to an earlier question is dropped. An error: the window is gone.
+    fn answer(&self, ask: u32, d: Duration) -> Result<Option<bool>, ()> {
+        match self.rx.recv_timeout(d) {
+            Ok(Ask::Hang(yes, n)) => Ok((n == ask).then_some(yes)),
+            Ok(a) => { self.keep(a); Ok(None) }
+            Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(()),
+        }
+    }
+    fn keep(&self, a: Ask) { if !matches!(a, Ask::Hang(..) | Ask::WatchDone | Ask::WatchCancel) { self.aside.borrow_mut().push_back(a); } }
+}
+/// A number no other question has.
+fn question() -> u32 { static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); LAST.fetch_add(1, Relaxed) + 1 }
+
+#[cfg(test)]
+mod asks_tests {
+    use super::*;
+    const SOON: Duration = Duration::from_millis(50);
+    /// A double click on "Uninstall anyway": the next program with that trouble is still asked about.
+    #[test]
+    fn a_double_click_answers_one_question() {
+        let (tx, rx) = mpsc::channel();
+        let asks = Asks::new(rx);
+        let (first, second) = (question(), question());
+        for _ in 0..2 { tx.send(Ask::Hang(true, first)).unwrap(); }
+        assert_eq!(asks.answer(first, SOON), Ok(Some(true)));
+        assert_eq!(asks.answer(second, SOON), Ok(None), "nobody has answered this one");
+        tx.send(Ask::Hang(false, second)).unwrap();
+        assert_eq!(asks.answer(second, SOON), Ok(Some(false)));
+        drop(tx);
+        assert_eq!(asks.answer(second, SOON), Err(()));
+    }
+    /// "Check for updates" pressed while a question is open is done afterwards, not forgotten.
+    #[test]
+    fn a_wish_during_a_question_is_done_afterwards() {
+        let (tx, rx) = mpsc::channel();
+        let asks = Asks::new(rx);
+        let n = question();
+        for a in [Ask::Check(false), Ask::WatchDone, Ask::Records, Ask::Hang(true, n)] { tx.send(a).unwrap(); }
+        let mut got = None;
+        for _ in 0..4 { got = got.or(asks.answer(n, SOON).unwrap()); }
+        assert_eq!(got, Some(true));
+        assert!(matches!(asks.try_recv(), Ok(Ask::Check(false))) && matches!(asks.recv(), Ok(Ask::Records)));
+        assert!(asks.recv_timeout(SOON).is_err(), "what only counted while a setup was watched is gone");
+    }
+}
+
 /// None means we could not confirm completion. Never look for leftovers in that case.
-fn follow(t: &mut dyn Track, name: &str, quiet: bool, q: &AtomicBool, ask_rx: &mpsc::Receiver<Ask>, send: &dyn Fn(News)) -> Option<bool> {
+fn follow(t: &mut dyn Track, name: &str, quiet: bool, q: &AtomicBool, ask_rx: &Asks, send: &dyn Fn(News)) -> Option<bool> {
     let limit = if quiet { QUIET_WAIT } else { OPEN_WAIT };
     let mut asked_at = Duration::ZERO;
     let t0 = Instant::now();
@@ -277,13 +332,14 @@ fn follow(t: &mut dyn Track, name: &str, quiet: bool, q: &AtomicBool, ask_rx: &m
         }
         let secs = t0.elapsed().as_secs();
         if t0.elapsed() - asked_at > Duration::from_secs(limit) {
-            send(News::Stage(Stage::Hung { name: name.into(), waiting: t.running(), mins: secs / 60, can_stop: t.can_stop() }));
+            let ask = question();
+            send(News::Stage(Stage::Hung { name: name.into(), waiting: t.running(), mins: secs / 60, can_stop: t.can_stop(), ask }));
             // Wait for an answer, but go on by itself if it ends meanwhile.
             loop {
-                match ask_rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(Ask::Hang(true)) => { asked_at = t0.elapsed(); break; }
-                    Ok(Ask::Hang(false)) => { stopped = t.stop(); asked_at = t0.elapsed(); break; }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                match ask_rx.answer(ask, Duration::from_millis(500)) {
+                    Ok(Some(true)) => { asked_at = t0.elapsed(); break; }
+                    Ok(Some(false)) => { stopped = t.stop(); asked_at = t0.elapsed(); break; }
+                    Err(()) => return None,
                     _ => { if q.load(Relaxed) { return None; } if !t.busy() { break; } }
                 }
             }
@@ -310,6 +366,7 @@ mod follow_clock {
     #[test]
     fn a_lost_helper_never_means_done() {
         let (_tx, rx) = mpsc::channel();
+        let rx = Asks::new(rx);
         assert_eq!(follow(&mut Lost, "Night Ink", true, &AtomicBool::new(false), &rx, &|_| {}), None);
         assert_eq!(follow(&mut Sample(Instant::now()), "Night Ink", true, &AtomicBool::new(true), &rx, &|_| {}), None);
     }
@@ -325,6 +382,7 @@ mod follow_clock {
     #[test]
     fn made_up_child_wait() {
         let (_tx, rx) = mpsc::channel();
+        let rx = Asks::new(rx);
         for _ in 0..3 {
             let mut sample = Sample(Instant::now());
             assert_eq!(follow(&mut sample, "Night Ink", true, &AtomicBool::new(false), &rx, &|_| {}), Some(false));
@@ -555,6 +613,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
     let online = move |job: Box<dyn FnOnce() -> Up + Send>| { let (tx, w) = (up_tx.clone(), up_wake.clone()); std::thread::spawn(move || { let _ = tx.send(News::Update(job())); w(); }); };
     std::thread::spawn(move || {
         run::no_boxes();
+        let ask_rx = Asks::new(ask_rx);
         let send = |n: News| { let _ = news_tx.send(n); wake(); };
         // Things a program had open the last time, and what that cleaning came to.
         let mut held: Vec<(usize, usize, String, String, Vec<String>)> = vec![];
@@ -628,7 +687,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                 }
             };
             // The other window may have closed meanwhile.
-            if vault.is_none() && !matches!(a, Ask::Hang(_)) { match Vault::open(&box_home(), false, Box::new(World::here)) { Ok(v) => { vault = Some(v); send(News::History(history(&vault, &mut helper))); } Err(e) => shut = e.to_string() } }
+            if vault.is_none() && !matches!(a, Ask::Hang(..)) { match Vault::open(&box_home(), false, Box::new(World::here)) { Ok(v) => { vault = Some(v); send(News::History(history(&vault, &mut helper))); } Err(e) => shut = e.to_string() } }
             // A cached line is for display only. Show the current, authenticated list
             // and let the person choose again before granting any authority over it.
             let admin = |ids: &str| ids.split('|').any(|i| i.starts_with("A:"));
@@ -745,8 +804,9 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                         }
                         if let Some(why) = unsaved {
                             blame(&why, Problem::SaveFirst);
-                            send(News::Stage(Stage::Unsaved { name: name.clone(), why }));
-                            let go = loop { match ask_rx.recv_timeout(Duration::from_millis(500)) { Ok(Ask::Hang(yes)) => break yes, Err(mpsc::RecvTimeoutError::Disconnected) => break false, _ => if q.load(Relaxed) { break false } } };
+                            let ask = question();
+                            send(News::Stage(Stage::Unsaved { name: name.clone(), why, ask }));
+                            let go = loop { match ask_rx.answer(ask, Duration::from_millis(500)) { Ok(Some(yes)) => break yes, Err(()) => break false, _ => if q.load(Relaxed) { break false } } };
                             if !go { done.push(Done { program: p.clone(), outcome: Outcome::Not("Its settings couldn't be saved, so you left it as it is.".into()), found: vec![] }); rounds.push((p, b, vec![])); continue; }
                             without = true;
                             // The helper ends by itself when nobody asks it anything for a while, and the person may have taken their time.
@@ -762,11 +822,12 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                             Way::Store(full) => { send(News::Stage(Stage::Store(name.clone()))); match remove::remove_store(full) { Ok(()) => Outcome::Gone, Err(e) => Outcome::Still(format!("Windows couldn't remove it: {e}")) } }
                             Way::Steam(id) => {
                                 if !remove::hand_to_steam(id) { Outcome::Not("Steam didn't open. Is it installed?".into()) } else {
-                                    send(News::Stage(Stage::Steam(name.clone())));
+                                    let ask = question();
+                                    send(News::Stage(Stage::Steam(name.clone(), ask)));
                                     let t0 = Instant::now();
                                     let mut stop = false;
                                     while remove::still_there(&p) && !stop && t0.elapsed() < Duration::from_secs(OPEN_WAIT) {
-                                        if let Ok(Ask::Hang(false)) = ask_rx.recv_timeout(Duration::from_millis(1500)) { stop = true; }
+                                        if ask_rx.answer(ask, Duration::from_millis(1500)) == Ok(Some(false)) { stop = true; }
                                     }
                                     if remove::still_there(&p) { Outcome::Still("Steam didn't remove it. Maybe you said no there.".into()) } else { Outcome::Gone }
                                 }
@@ -1019,7 +1080,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                     while r.busy() {
                         if q.load(Relaxed) { cancel = true; break; }
                         send(News::Watching(Watching::Setup { name: name.clone(), secs: t0.elapsed().as_secs(), still: r.running(), traced }));
-                        match ask_rx.recv_timeout(Duration::from_millis(400)) { Ok(Ask::WatchDone) => break, Ok(Ask::WatchCancel) => { cancel = true; break; } _ => {} }
+                        match ask_rx.rx.recv_timeout(Duration::from_millis(400)) { Ok(Ask::WatchDone) => break, Ok(Ask::WatchCancel) => { cancel = true; break; } Ok(a) => ask_rx.keep(a), Err(_) => {} }
                     }
                     drop(r);
                     if cancel { stop_trace(&mut helper); send(News::WatchEnded("Stopped watching. Nothing was kept.".into())); continue; }
@@ -1068,7 +1129,7 @@ pub fn start(wake: impl Fn() + Send + Sync + 'static) -> Live {
                     rounds.push((p.clone(), b, w.found.clone()));
                     send(News::Left(vec![Done { program: p, outcome: Outcome::Forced, found: w.found }]));
                 }
-                Ask::Hang(_) | Ask::WatchDone | Ask::WatchCancel => {}
+                Ask::Hang(..) | Ask::WatchDone | Ask::WatchCancel => {}
             }
         }
     });

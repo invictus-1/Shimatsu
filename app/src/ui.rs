@@ -720,9 +720,9 @@ impl App {
             Act::UninstallOne if self.filter == HIDDEN || !self.shown().contains(&self.sel) => {}
             Act::UninstallOne => { if let Some(p) = self.progs.get(self.sel) { if Self::tickable(p) { let k = vec![p.key.clone()]; self.begin(k); } } }
             Act::Stop => { self.stopping = true; if let Some(l) = &self.live { l.stop.store(true, std::sync::atomic::Ordering::Relaxed); } }
-            Act::Wait => { if matches!(self.stage, Some(Stage::Hung { .. } | Stage::Unsaved { .. })) { self.ask(Ask::Hang(true)); } }
+            Act::Wait => { if let Some(Stage::Hung { ask, .. } | Stage::Unsaved { ask, .. }) = self.stage { self.ask(Ask::Hang(true, ask)); } }
             Act::CloseRetry => { if !self.busy.is_empty() { self.stage = Some(Stage::Finding(format!("Asking {} to close", self.busy.join(" and ")))); self.ask(Ask::CloseAndRetry); } }
-            Act::StopIt => { if matches!(self.stage, Some(Stage::Hung { can_stop: true, .. } | Stage::Unsaved { .. } | Stage::Steam(_))) { self.ask(Ask::Hang(false)); } }
+            Act::StopIt => { if let Some(Stage::Hung { can_stop: true, ask, .. } | Stage::Unsaved { ask, .. } | Stage::Steam(_, ask)) = self.stage { self.ask(Ask::Hang(false, ask)); } }
             Act::Group(g) => { self.groups[g].open ^= true; }
             Act::GroupTick(g) => { let on = !self.groups[g].items.iter().filter(|i| !i.locked).all(|i| i.ticked); for i in self.groups[g].items.iter_mut().filter(|i| !i.locked) { i.ticked = on; } }
             Act::Item(g, i) => { self.item = (g, i); self.side = self.narrow; }
@@ -1624,18 +1624,18 @@ impl App {
             let several = self.round.len() > 1;
             let stop = if self.stopping { "Stopping after this one" } else { "Stop after this one" };
             match st {
-                Stage::Hung { name, waiting, mins, can_stop } => {
+                Stage::Hung { name, waiting, mins, can_stop, .. } => {
                     let list: Vec<(bool, Option<&'static str>, &str, Act)> = if can_stop { vec![(false, None, "Stop it and go on", Act::StopIt), (true, None, "Wait longer", Act::Wait)] } else { vec![(true, None, "Wait longer", Act::Wait)] };
                     let left = self.buttons_right(f.right() - self.p(PAD), by, &list);
                     let what = if waiting.is_empty() { String::new() } else { format!("Still running: {}. ", waiting.join(", ")) };
                     let second = if can_stop { format!("{what}Its window may be waiting for you.") } else { format!("{what}It has administrator rights, so only you can close it.") };
                     self.foot_text(f, left, &format!("{}{name}", at(&name)), &format!("'s uninstaller has run for {mins} minutes"), &second);
                 }
-                Stage::Unsaved { name, why } => {
+                Stage::Unsaved { name, why, .. } => {
                     let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Uninstall anyway", Act::Wait), (true, None, "Leave it installed", Act::StopIt)]);
                     self.foot_text(f, left, &format!("{}{name}", at(&name)), "'s settings couldn't be saved", &format!("{why} Undo couldn't bring its settings back."));
                 }
-                Stage::Steam(name) => {
+                Stage::Steam(name, _) => {
                     let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Stop waiting", Act::StopIt)]);
                     self.foot_text(f, left, &format!("{}{name}", at(&name)), ": Steam asks you", "Say yes there, and Shimatsu sees it go.");
                 }
