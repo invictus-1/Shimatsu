@@ -3,7 +3,7 @@
 //! Installing and removing Shimatsu itself. Setup is Shimatsu's own file: called "Shimatsu-Setup.exe" it opens this
 //! window, and installing copies that same file to Program Files. Nothing is packed inside it or unpacked.
 //! The window runs as the person; one administrator's start of the same file does the work and reports each step.
-use crate::{gfx::{blend, F, R}, icons as ic, live, scene::{self, clamp, ease, Glyph, Show, PANE}, theme::THEMES, tray, ui::{Act, App}, wide, words::{fill, key, tr}};
+use crate::{access::{self, Role}, gfx::{blend, F, R}, icons as ic, live, scene::{self, clamp, ease, Glyph, Show, PANE}, theme::THEMES, tray, ui::{Act, App}, wide, words::{fill, key, tr}};
 use shimatsu_core::{names::*, reg, Vault, World};
 use std::{
     cell::RefCell,
@@ -639,11 +639,17 @@ impl Setup {
             if f > 0.5 { let i = a.p(14.0 * ((f - 0.5) * 2.0)); if i > 2 { a.cv.icon_w(ic::CHECK, b.x + (s - i) / 2, b.y + (s - i) / 2, i, t.on_accent, 2.6 * 18.0 / 14.0); } }
         }
         let names = a.cv.wrap(F::Semi, label, pw, 2);
+        a.cv.hush += 1;
         for (i, l) in names.iter().enumerate() { a.cv.text(F::Semi, R::new(lx, y + g * i as i32, pw, g), t.ink, l); }
         let g = g * names.len() as i32;
         let h = g + a.para(lx, y + g, pw, under, F::Body, t.muted, 1.4);
-        a.labels.push((Act::Setup(act), fill(if f > 0.5 { key("{name}, checked||a box to tick") } else { key("{name}, unchecked||a box to tick") }, &[("name", &label)])));
+        a.cv.hush -= 1;
+        a.boxes.push((Act::Setup(act), [self.desktop, self.menus, self.data][n]));
+        a.labels.push((Act::Setup(act), label.to_string()));
         a.hit(R::new(x, y, w, h), Act::Setup(act));
+        a.reads(label);
+        // What it means comes after it, below: words on the box itself would be its name.
+        a.cv.aloud(R::new(x, y + h + 1, w, 1), Role::Text, under);
         h + a.p(13.0)
     }
     /// The one button that goes on: it glows under the mouse, and a light passes over it now and then.
@@ -667,12 +673,16 @@ impl Setup {
         self.a.cv.text_c(F::Bold, r, t.on_accent, label);
         self.a.labels.push((act, label.to_string()));
         self.a.hit(r, act);
+        self.a.reads(label);
         r.x
     }
     fn render(&mut self) {
         let t = self.a.t();
         self.a.hits.clear();
         self.a.labels.clear();
+        self.a.boxes.clear();
+        self.a.cv.heard.clear();
+        self.a.cv.hush = 0;
         let full = self.a.cv.full();
         let px = self.a.p(PANE);
         let since = if self.motion { self.now - self.from } else { 9.0 };
@@ -822,6 +832,36 @@ impl Setup {
     }
 }
 
+impl Setup {
+    /// The window in words, for screen readers.
+    fn describe(&mut self) -> access::Tree {
+        self.a.cv.listen = true;
+        self.render();
+        self.as_drawn()
+    }
+    /// The same, right after it was drawn.
+    fn as_drawn(&mut self) -> access::Tree {
+        if !self.a.cv.listen { return self.describe(); }
+        let mut t = self.a.compose("Shimatsu");
+        if let Some(i) = self.at.and_then(|i| self.a.hits.get(i)).and_then(|h| self.a.told_as(h.1)) { t.focus = t.nodes.iter().position(|n| n.id == i).unwrap_or(0); }
+        // Each page once, and each step of the work.
+        let words = |deep: bool| t.nodes.iter().filter(|n| matches!(n.role, Role::Heading(_)) || deep && n.role == Role::Text).map(|n| n.name.as_str()).collect::<Vec<_>>().join(". ");
+        let step = ((self.shown * 4.0) as usize).min(3);
+        t.news = (access::id((format!("{:?}", self.screen), if self.screen == Screen::Work { step } else { 0 })), if self.screen == Screen::Work { let head = words(false); let now = t.nodes.iter().filter(|n| n.role == Role::Text).nth(step).map_or("", |n| n.name.as_str()); if step == 0 { format!("{head}. {now}") } else { now.into() } } else { words(true) });
+        t
+    }
+    /// What a screen reader asked, as a click there: what is to be done, if anything.
+    fn told(&mut self, what: usize, id: u64) -> Option<Act> {
+        self.describe();
+        let (a, _) = self.a.meant(id)?;
+        match what {
+            access::PRESS => { self.at = None; let (x, y) = self.a.place_for(a)?; let on = self.a.at(x, y); if matches!(a, Act::Setup(DESKTOP | MENU | DATA)) { self.at = self.a.hits.iter().position(|h| h.1 == a); } on.filter(|on| *on == a) }
+            access::FOCUS => { self.at = self.a.hits.iter().position(|h| h.1 == a); None }
+            _ => None,
+        }
+    }
+}
+
 thread_local! {
     static SETUP: RefCell<Option<Setup>> = const { RefCell::new(None) };
     static RESULT: RefCell<Option<mpsc::Receiver<Option<u32>>>> = const { RefCell::new(None) };
@@ -859,10 +899,16 @@ unsafe fn act(h: HWND, a: Act) {
 }
 unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match m {
-        WM_GETOBJECT if lp as i32 == -25 => return crate::access::object(h, wp, lp),
-        crate::access::FOCUS => {
-            with(|s| if let Some(x) = crate::access::requested(h, &s.a) { s.at = s.a.hits.iter().position(|v| v.1 == x); });
+        WM_GETOBJECT => return access::ask(h, wp, lp).unwrap_or_else(|| DefWindowProcW(h, m, wp, lp)),
+        access::WM_ACCESS => {
+            if wp != access::LOOK && access::takes_clicks(h) {
+                if let Some(Some(a)) = with(|s| s.told(wp, lp as u64)) { act(h, a); }
+                InvalidateRect(h, null(), 0);
+            }
+            access::looked(with(|s| s.describe()));
+            return 0;
         }
+        WM_SETFOCUS => access::front(),
         WM_NCCALCSIZE if wp != 0 => return 0, // no border of Windows' own, but its shadow and corners stay
         WM_NCHITTEST => {
             let mut p = POINT { x: xy(lp).0, y: xy(lp).1 };
@@ -919,14 +965,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let dc = BeginPaint(h, &mut ps);
-            with(|s| { s.render(); BitBlt(dc, 0, 0, s.a.cv.w, s.a.cv.h, s.a.cv.dc, 0, 0, SRCCOPY); });
+            with(|s| { s.a.cv.listen = access::on(); s.render(); BitBlt(dc, 0, 0, s.a.cv.w, s.a.cv.h, s.a.cv.dc, 0, 0, SRCCOPY); });
             EndPaint(h, &ps);
-            with(|s| crate::access::paint(h, &s.a, s.at.and_then(|i| s.a.hits.get(i)).map(|v| v.1)));
+            access::drawn(|| with(|s| s.as_drawn()));
             return 0;
         }
         // Not while files are being changed.
         WM_CLOSE if with(|s| s.screen == Screen::Work) == Some(true) => return 0,
-        WM_DESTROY => { crate::access::close(); PostQuitMessage(0); return 0; }
+        WM_DESTROY => { access::close(h); PostQuitMessage(0); return 0; }
         _ => return DefWindowProcW(h, m, wp, lp),
     }
     InvalidateRect(h, null(), 0);
@@ -1127,6 +1173,32 @@ mod tests {
         assert_eq!(m(&["--setup"], r"C:\x\shimatsu.exe"), Some(Mode::Install));
         assert_eq!(m(&["--uninstall"], r"C:\x\shimatsu.exe"), Some(Mode::Remove));
         assert_eq!(m(&[], r"C:\setup\shimatsu.exe"), None, "only the file's own name counts");
+    }
+    /// A screen reader hears the page, its boxes and the steps, and its press is a click: none while the work goes on.
+    #[test]
+    fn a_reader_is_told_and_presses_like_the_mouse() {
+        for mode in [Mode::Install, Mode::Remove] {
+            let mut s = Setup::new(mode, 1.0, 0);
+            s.motion = false;
+            s.go(Screen::Ask);
+            let t = s.describe();
+            assert!(t.nodes.iter().any(|n| matches!(n.role, Role::Heading(_))) && t.nodes.iter().any(|n| n.role == Role::Text) && !t.news.1.is_empty());
+            let boxes: Vec<_> = t.nodes.iter().filter(|n| n.role == Role::Switch).cloned().collect();
+            assert!(!boxes.is_empty() && boxes.iter().all(|b| b.on.is_some() && !b.name.is_empty()));
+            for b in &boxes { let Some(Act::Setup(n)) = s.told(access::PRESS, b.id) else { panic!() }; assert!([DESKTOP, MENU, DATA].contains(&n)); assert_eq!(b.on, Some([s.desktop, s.menus, s.data][(n - DESKTOP) as usize]), "only the click changes it"); }
+            let go = s.a.told_as(Act::Setup(GO)).unwrap();
+            assert_eq!(s.told(access::PRESS, go), Some(Act::Setup(GO)));
+            assert_eq!(s.told(access::PRESS, 12345), None);
+            s.go(Screen::Work);
+            for id in boxes.iter().map(|b| b.id).chain([go]) { assert_eq!(s.told(access::PRESS, id), None); }
+            let first = s.describe().news;
+            s.shown = 0.6;
+            let later = s.describe().news;
+            assert!(first.0 != later.0 && first.1 != later.1 && !later.1.is_empty(), "{first:?} {later:?}");
+            s.said = "It couldn't be done.".into();
+            s.go(Screen::Failed);
+            assert!(s.describe().news.1.contains("It couldn't be done"));
+        }
     }
     #[test]
     fn the_drawing_never_runs_ahead_of_the_work() {

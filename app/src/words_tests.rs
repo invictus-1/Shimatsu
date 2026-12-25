@@ -19,7 +19,7 @@ fn window(w: i32, h: i32) -> (App, mpsc::Receiver<Ask>, mpsc::Sender<News>) {
 fn item(i: usize, place: &str, warn: &str, ticked: bool, locked: bool) -> Item {
     Item { name: format!("Lantern {i}"), place: place.into(), bytes: 5 << i, ticked, says: "Settings. This folder was made on 3 December 2026. It holds 2 settings files (12.3 MB). It's the folder the program was installed in.".into(), how: vec![], guess: String::new(), files: vec![], warn: warn.into(), folder: false, real: Some((0, i)), locked }
 }
-fn leftovers() -> Vec<Group> {
+pub(super) fn leftovers() -> Vec<Group> {
     vec![Group { kind: 1, words: String::new(), open: true, items: vec![
         item(0, r"C:\Made up\Lantern", "", true, false),
         item(1, r"Registry, HKEY_CURRENT_USER\Software\Made-up Lantern", "", true, false),
@@ -28,7 +28,7 @@ fn leftovers() -> Vec<Group> {
     ] }]
 }
 /// Everything the window knows, without a word of it drawn.
-fn known(a: &App) -> String {
+pub(super) fn known(a: &App) -> String {
     let mut s = String::new();
     for p in &a.progs { s += &format!("{} {} {} {:?} {} {} {} {}\n", p.key, p.name, p.used, p.day, p.bytes, p.ticked, p.folder, p.tag as u8); }
     for g in &a.groups { for i in &g.items { s += &format!("{} {} {} {} {} {} {}\n", g.kind, i.name, i.place, i.says, i.warn, i.ticked, i.locked); } }

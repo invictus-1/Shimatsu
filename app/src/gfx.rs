@@ -3,7 +3,7 @@
 
 //! Drawing without the GPU: a 32-bit bitmap in memory, GDI for text (which brings font fallback),
 //! and our own anti-aliased shapes. Starting a GPU device costs ~200 ms here; this costs almost nothing.
-use crate::{icons, wide};
+use crate::{access::Role, icons, ui::speak::Heard, wide};
 use std::{collections::HashMap, ptr::null_mut};
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
 
@@ -39,6 +39,8 @@ pub struct Icon { pub size: i32, pub px: Vec<u32> } // straight-alpha ARGB
 pub struct Canvas {
     pub w: i32, pub h: i32, pub dc: HDC, bmp: HBITMAP, bits: *mut u32,
     pub scale: f32, fonts: Vec<HFONT>, clip: R, pending: bool, masks: HashMap<(*const u8, i32), Vec<u8>>,
+    /// A screen reader looks: what is drawn is also kept as words. Not while `hush` is above 0.
+    pub listen: bool, pub hush: u32, pub heard: Vec<Heard>,
 }
 
 impl Drop for Canvas {
@@ -85,7 +87,7 @@ impl Canvas {
     pub fn new(scale: f32) -> Canvas {
         let dc = unsafe { CreateCompatibleDC(null_mut()) };
         unsafe { SetBkMode(dc, TRANSPARENT as i32); }
-        let mut c = Canvas { w: 0, h: 0, dc, bmp: null_mut(), bits: null_mut(), scale, fonts: vec![], clip: R::default(), pending: false, masks: HashMap::new() };
+        let mut c = Canvas { w: 0, h: 0, dc, bmp: null_mut(), bits: null_mut(), scale, fonts: vec![], clip: R::default(), pending: false, masks: HashMap::new(), listen: false, hush: 0, heard: vec![] };
         c.set_scale(scale);
         c
     }
@@ -237,6 +239,11 @@ impl Canvas {
         unsafe { GetTextExtentPoint32W(self.dc, u.as_ptr(), u.len() as i32, &mut z); }
         z.cx
     }
+    /// Keeps words for a reader, whole, however they are broken into lines or shortened when drawn.
+    pub fn aloud(&mut self, r: R, role: Role, s: &str) { if self.listen && self.hush == 0 && !s.is_empty() { self.heard.push(Heard::Text(r, role, s.to_string())); } }
+    /// What follows belongs together, until `end`.
+    pub fn open(&mut self, role: Role, name: &str) { if self.listen { self.heard.push(Heard::Open(role, name.to_string())); } }
+    pub fn end(&mut self) { if self.listen { self.heard.push(Heard::End); } }
     /// How many UTF-16 units of `u` fit in `w`.
     fn fit(&self, u: &[u16], w: i32) -> usize {
         let (mut n, mut z) = (0, SIZE::default());
@@ -264,6 +271,11 @@ impl Canvas {
         let mut z = SIZE::default();
         unsafe {
             GetTextExtentPoint32W(self.dc, u.as_ptr(), u.len() as i32, &mut z);
+            // The mark and the letters in a square are pictures.
+            if self.listen && !matches!(f, F::Mark | F::Letter | F::LetterBig) {
+                let role = match f { F::Title => Role::Heading(1), F::H2 => Role::Heading(2), F::Bold if !right => Role::Heading(3), _ => Role::Text };
+                self.aloud(R::new(if right { r.right() - z.cx } else { r.x }, r.y, z.cx, r.h), role, s);
+            }
             #[cfg(test)]
             DRAWN.with(|c| c.borrow_mut().push((R::new(if right { r.right() - z.cx } else { r.x }, r.y + (r.h - z.cy) / 2, z.cx, z.cy).and(v), String::from_utf16_lossy(&u))));
             // Where the line is lower than the letters, the tails of g and p still belong to them.

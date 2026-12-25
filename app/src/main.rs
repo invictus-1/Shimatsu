@@ -300,15 +300,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     let down = |k: u16| GetKeyState(k as i32) < 0;
     match m {
         // Keep Windows' own side and bottom borders (resizing, shadow, snapping); take over the top.
-        WM_GETOBJECT if lp as i32 == -25 => {
-            redraw(h);
-            return access::object(h, wp, lp);
-        }
-        access::FOCUS => {
-            with(h, |a| if let Some(x) = access::requested(h, a) { a.keyboard = Some(x); });
-            redraw(h);
+        WM_GETOBJECT => if let Some(r) = access::ask(h, wp, lp) { return r; },
+        access::WM_ACCESS => {
+            if wp != access::LOOK && access::takes_clicks(h) { with(h, |a| a.told(wp, lp as u64)); redraw(h); }
+            access::looked(with(h, |a| a.describe()));
             return 0;
         }
+        WM_SETFOCUS => access::front(),
         WM_NCCALCSIZE => {
             let r = lp as *mut RECT;
             let top = (*r).top;
@@ -381,9 +379,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let dc = BeginPaint(h, &mut ps);
             let strip = ps.rcPaint.bottom;
             // Only the title bar asked to be drawn: the rest is still there.
-            with(h, |a| { if strip <= a.cv.px(ui::TOP) && a.ready { a.breathe(); } else { a.render(); a.ready = true; } BitBlt(dc, 0, 0, a.cv.w, strip.clamp(0, a.cv.h), a.cv.dc, 0, 0, SRCCOPY); });
+            with(h, |a| { a.cv.listen = access::on(); if strip <= a.cv.px(ui::TOP) && a.ready { a.breathe(); } else { a.render(); a.ready = true; } BitBlt(dc, 0, 0, a.cv.w, strip.clamp(0, a.cv.h), a.cv.dc, 0, 0, SRCCOPY); });
             EndPaint(h, &ps);
-            with(h, |a| if strip > a.cv.px(ui::TOP) { access::paint(h, a, a.keyboard); });
+            if with(h, |a| strip > a.cv.px(ui::TOP)) == Some(true) { access::drawn(|| with(h, |a| a.as_drawn())); }
             return 0;
         }
         WM_DROPFILES => {
@@ -423,7 +421,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             GOING.set(true);
         }
         WM_ENDSESSION => { if wp != 0 { GOING.set(true); save(h); problems::finish(); } return 0; }
-        WM_DESTROY => { GOING.set(true); access::close(); save(h); with(h, |a| if let Some(l) = &a.live { l.close(); }); problems::finish(); PostQuitMessage(0); return 0; }
+        WM_DESTROY => { GOING.set(true); access::close(h); save(h); with(h, |a| if let Some(l) = &a.live { l.close(); }); problems::finish(); PostQuitMessage(0); return 0; }
         _ => {}
     }
     DefWindowProcW(h, m, wp, lp)
