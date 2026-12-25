@@ -21,6 +21,7 @@ Shimatsu does three things differently:
 - **It says what each thing is,** and how it knows. Only what surely belonged to the program is ticked.
 - **It deletes nothing straight away.** Files and registry entries go into a box for 30 days, and one click puts them back. In Settings you can make it 7 or 90 days instead. Only the program's own uninstaller can remove files outside the box.
 - **It leaves your own things alone.** Nothing in Documents is ever ticked for you, even when it's clearly a program's settings.
+- **It speaks your language:** English, Deutsch, Español, Русский, 中文, 日本語 and 한국어. Only the words change, never what it finds or ticks.
 
 *Shimatsu* (始末) means *beginning* and *end*. It's the word for dealing with something properly and tidying up afterwards.
 
