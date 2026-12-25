@@ -94,7 +94,8 @@ impl App {
                 let p = &self.progs[i];
                 let with = |l: &str, s: String| format!("{l} {s}");
                 let name = join(&[&p.name, if p.tag == Tag::None { "" } else { tr(p.tag.words()) }, &p.maker, &if p.bytes > 0 { with(tr("Size"), size(p.bytes)) } else { String::new() }, &with(tr("Installed||column: the day"), day_short(p.day)), &with(tr("Last used||column: when"), said(&p.used))]);
-                Node { chosen: Some(self.sel == i), ..n(Role::Row, name) }
+                // Space ticks it from here, so it says so itself.
+                Node { chosen: Some(self.sel == i), on: Some(p.ticked), ..n(Role::Row, name) }
             }
             Act::Tick(i) => Node { on: Some(self.progs[i].ticked), ..n(Role::Switch, self.progs[i].name.clone()) },
             Act::Item(g, i) => { let it = &self.groups[g].items[i]; Node { chosen: Some(self.item == (g, i)), place: (0, 0, 2), ..n(Role::Row, join(&[&it.name, &place_of(&it.place), &if it.bytes > 0 { size(it.bytes) } else { String::new() }])) } }
@@ -203,7 +204,7 @@ impl App {
             return t;
         }
         let mut t = self.compose("Shimatsu");
-        let at = if self.finding { Some(Act::Find) } else { self.keyboard }.or(match self.page { Page::Programs if !self.side => Some(Act::Pick(self.sel)), _ => None });
+        let at = if self.finding { Some(Act::Find) } else { self.keyboard }.or(match self.page { Page::Programs if !self.side => Some(Act::Pick(self.sel)), p => Some(Act::Page(p)) });
         if let Some(i) = at.and_then(|a| self.told_as(a)) { t.focus = t.nodes.iter().position(|n| n.id == i).unwrap_or(0); }
         t.news = self.news_said();
         t
@@ -251,6 +252,7 @@ impl App {
         if self.place_for(a).is_none() { self.bring(r); self.render(); }
         match what {
             ax::PRESS => { self.click(a); }
+            ax::TICK => { self.click(if let Act::Pick(i) = a { Act::Tick(i) } else { a }); }
             ax::FOCUS => match a {
                 Act::Menu(k) => if let Some(m) = &mut self.menu { m.sel = Some(k); },
                 Act::Find => { self.click(a); }

@@ -855,7 +855,7 @@ impl Setup {
         self.describe();
         let (a, _) = self.a.meant(id)?;
         match what {
-            access::PRESS => { self.at = None; let (x, y) = self.a.place_for(a)?; let on = self.a.at(x, y); if matches!(a, Act::Setup(DESKTOP | MENU | DATA)) { self.at = self.a.hits.iter().position(|h| h.1 == a); } on.filter(|on| *on == a) }
+            access::PRESS | access::TICK => { self.at = None; let (x, y) = self.a.place_for(a)?; let on = self.a.at(x, y); if matches!(a, Act::Setup(DESKTOP | MENU | DATA)) { self.at = self.a.hits.iter().position(|h| h.1 == a); } on.filter(|on| *on == a) }
             access::FOCUS => { self.at = self.a.hits.iter().position(|h| h.1 == a); None }
             _ => None,
         }
@@ -1185,12 +1185,12 @@ mod tests {
             assert!(t.nodes.iter().any(|n| matches!(n.role, Role::Heading(_))) && t.nodes.iter().any(|n| n.role == Role::Text) && !t.news.1.is_empty());
             let boxes: Vec<_> = t.nodes.iter().filter(|n| n.role == Role::Switch).cloned().collect();
             assert!(!boxes.is_empty() && boxes.iter().all(|b| b.on.is_some() && !b.name.is_empty()));
-            for b in &boxes { let Some(Act::Setup(n)) = s.told(access::PRESS, b.id) else { panic!() }; assert!([DESKTOP, MENU, DATA].contains(&n)); assert_eq!(b.on, Some([s.desktop, s.menus, s.data][(n - DESKTOP) as usize]), "only the click changes it"); }
+            for b in &boxes { let Some(Act::Setup(n)) = s.told(access::TICK, b.id) else { panic!() }; assert!([DESKTOP, MENU, DATA].contains(&n)); assert_eq!(b.on, Some([s.desktop, s.menus, s.data][(n - DESKTOP) as usize]), "only the click changes it"); }
             let go = s.a.told_as(Act::Setup(GO)).unwrap();
             assert_eq!(s.told(access::PRESS, go), Some(Act::Setup(GO)));
             assert_eq!(s.told(access::PRESS, 12345), None);
             s.go(Screen::Work);
-            for id in boxes.iter().map(|b| b.id).chain([go]) { assert_eq!(s.told(access::PRESS, id), None); }
+            for id in boxes.iter().map(|b| b.id).chain([go]) { assert_eq!(s.told(access::PRESS, id), None); assert_eq!(s.told(access::TICK, id), None); }
             let first = s.describe().news;
             s.shown = 0.6;
             let later = s.describe().news;

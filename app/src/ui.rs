@@ -1201,7 +1201,8 @@ impl App {
                 return;
             }
         }
-        if matches!(k, 0x26 | 0x28 | 0x1B | 0x21..=0x24) { self.keyboard = None; }
+        // Only the list of programs has a row of its own for the arrows. Elsewhere the keyboard would be nowhere, and a reader would say nothing.
+        if k == 0x1B || self.page == Page::Programs && matches!(k, 0x26 | 0x28 | 0x21..=0x24) { self.keyboard = None; }
         match k {
             0x21 | 0x22 if ctrl && self.details.is_some() => self.detail_by(if k == 0x21 { -240.0 } else { 240.0 }),
             0x46 if ctrl => self.finding = self.can_find(), // Ctrl+F

@@ -306,6 +306,36 @@ fn the_keyboard_stays_only_where_it_does_no_harm() {
     a.key(0x0D, false);
     assert_eq!(a.keyboard, None);
 }
+/// Space ticks the program the keyboard is on, and its row says that it is ticked.
+#[test]
+fn a_ticked_row_says_so() {
+    let mut a = demo();
+    let was = a.progs[a.sel].ticked;
+    let on = |t: &Tree| t.nodes[t.focus].on;
+    assert_eq!(on(&a.describe()), Some(was));
+    a.key(0x20, false);
+    assert_eq!(on(&a.describe()), Some(!was));
+    let row = Act::Pick(a.sel);
+    let id = number(&mut a, row);
+    a.told(ax::TICK, id);
+    assert_eq!(on(&a.describe()), Some(was));
+}
+/// Another page says which one it is, and an arrow doesn't lose the place of the keyboard there.
+#[test]
+fn the_keyboard_is_always_somewhere() {
+    let mut a = demo();
+    for (k, p) in [(0x34, Page::History), (0x35, Page::Startup), (0x36, Page::Settings)] {
+        a.key(k, true);
+        let t = a.describe();
+        assert_eq!(Some(t.nodes[t.focus].id), a.told_as(Act::Page(p)));
+        assert_eq!(t.nodes[t.focus].chosen, Some(true));
+        for _ in 0..12 { a.tab(false); }
+        let at = a.keyboard;
+        a.describe();
+        a.key(0x28, false);
+        assert!(at.is_some() && a.keyboard == at, "{p:?}");
+    }
+}
 #[test]
 fn the_lists_of_the_watch_page_are_told() {
     let (mut a, asked, _t) = window();

@@ -40,6 +40,8 @@ pub const WM_ACCESS: u32 = WM_APP + 165;
 pub const LOOK: usize = 0;
 /// A click.
 pub const PRESS: usize = 1;
+/// The same for a tick: a row takes it for the box in it.
+pub const TICK: usize = 2;
 /// Put the keyboard there.
 pub const FOCUS: usize = 3;
 /// Scroll it into sight.
@@ -311,7 +313,7 @@ impl IInvokeProvider_Impl for El_Impl {
     fn Invoke(&self) -> Result<()> { if self.with(|n| n.dead)? { return Err(Error::from_hresult(HRESULT(UIA_E_ELEMENTNOTENABLED as i32))); } unsafe { PostMessageW(window(), WM_ACCESS, PRESS, self.0 as LPARAM); } Ok(()) }
 }
 impl IToggleProvider_Impl for El_Impl {
-    fn Toggle(&self) -> Result<()> { self.tell(PRESS) }
+    fn Toggle(&self) -> Result<()> { self.tell(TICK) }
     fn ToggleState(&self) -> Result<ToggleState> { self.with(ticked) }
 }
 impl IValueProvider_Impl for El_Impl {
