@@ -3,7 +3,7 @@
 //! Automatic watching: a small icon in the tray, and behind it `keep`, which sleeps until a program comes. Off until the
 //! person turns it on. It starts at sign-in by an ordinary entry that Task Manager shows, has no administrator rights,
 //! only reads, and writes only Shimatsu's own lists. A picture of its own window is never drawn, so it needs little memory.
-use crate::{problem_list::Problem, problems, setup, wide};
+use crate::{problem_list::Problem, problems, setup, wide, words::{count, fill, tr}};
 use shimatsu_core::reg;
 use shimatsu_list::watch::keep::{self, Said};
 use std::{path::PathBuf, process::Command, ptr::{null, null_mut}, sync::{atomic::{AtomicIsize, AtomicU32, Ordering::Relaxed}, Mutex, OnceLock}, thread::JoinHandle, time::{Duration, Instant}};
@@ -73,15 +73,15 @@ impl State {
     pub fn words(&self) -> &'static str {
         // The installed one watches, but this one can't change that.
         if self.on && !self.can {
-            if self.admin { "It's on. This Shimatsu was started as administrator, so it can't change that." } else { "It's on, in the installed Shimatsu. Only that one can change it." }
+            if self.admin { tr("It's on. This Shimatsu was started as administrator, so it can't change that.") } else { tr("It's on, in the installed Shimatsu. Only that one can change it.") }
         }
-        else if self.admin { "Only when you start one. To choose Always, open Shimatsu without administrator rights." }
-        else if !self.can { "Only when you start one. Always needs the installed Shimatsu: a portable one may not be there at the next sign-in." }
-        else if self.failed { "Windows didn't let Shimatsu change that. Try again, or look under Startup apps in Windows' Settings." }
-        else if !self.on { if self.barred { "Windows' list of startup apps has it turned off. Press Always to turn it on again." } else { "Only when you start one with Shimatsu." } }
-        else if self.paused { "Paused from the icon beside the clock. Press Always to go on." }
-        else if !self.runs { "It's on, but it isn't running right now. Press Always to start it again." }
-        else { "A small part of Shimatsu starts when you sign in, with an icon beside the clock. It notes what comes with new programs, so less stays behind when you remove them. It changes nothing but its own notes, has no administrator rights, and sends nothing anywhere." }
+        else if self.admin { tr("Only when you start one. To choose Always, open Shimatsu without administrator rights.") }
+        else if !self.can { tr("Only when you start one. Always needs the installed Shimatsu: a portable one may not be there at the next sign-in.") }
+        else if self.failed { tr("Windows didn't let Shimatsu change that. Try again, or look under Startup apps in Windows' Settings.") }
+        else if !self.on { if self.barred { tr("Windows' list of startup apps has it turned off. Press Always to turn it on again.") } else { tr("Only when you start one with Shimatsu.") } }
+        else if self.paused { tr("Paused from the icon beside the clock. Press Always to go on.") }
+        else if !self.runs { tr("It's on, but it isn't running right now. Press Always to start it again.") }
+        else { tr("A small part of Shimatsu starts when you sign in, with an icon beside the clock. It notes what comes with new programs, so less stays behind when you remove them. It changes nothing but its own notes, has no administrator rights, and sends nothing anywhere.") }
     }
 }
 pub fn state() -> State {
@@ -257,10 +257,11 @@ fn stop() {
 }
 
 unsafe fn put_icon(h: HWND, new: bool) {
+    crate::speak_as_chosen();
     let paused = keep::PAUSE.load(Relaxed);
     let mut n: NOTIFYICONDATAW = std::mem::zeroed();
     (n.cbSize, n.hWnd, n.uID, n.uFlags, n.uCallbackMessage, n.hIcon) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, WM_ICON, ICONS[paused as usize].load(Relaxed) as HICON);
-    for (a, b) in n.szTip.iter_mut().zip(wide(if paused { "Shimatsu: paused" } else { "Shimatsu: watching installations" })) { *a = b; }
+    for (a, b) in n.szTip.iter_mut().zip(wide(if paused { tr("Shimatsu: paused") } else { tr("Shimatsu: watching installations") })) { *a = b; }
     // It can be there already: Windows was slow and said no, or only the taskbar's size changed.
     if Shell_NotifyIconW(if new { NIM_ADD } else { NIM_MODIFY }, &n) == 0 && (!new || Shell_NotifyIconW(NIM_MODIFY, &n) == 0) {
         // At sign-in the taskbar may not be there yet.
@@ -283,20 +284,23 @@ fn neat(s: &str, most: usize) -> String {
 /// The message's two lines.
 fn message(v: &[keep::Noted]) -> Option<(String, String)> {
     let n: usize = v.iter().fold(0usize, |sum, n| sum.saturating_add(n.certain));
-    let things = if n == 1 { "one thing".to_string() } else { format!("{} things", crate::ui::commas(n)) };
+    // As much of the name as the line above has room for beside the words of this language.
+    let above = |name: &str| { let words = fill("{name} was installed", &[("name", &"")]).encode_utf16().count(); fill("{name} was installed", &[("name", &neat(name, 62usize.saturating_sub(words).min(45)))]) };
     Some(match v {
         [] => return None,
-        [a] if n == 0 => (format!("{} was installed", neat(&a.name, 45)), "Shimatsu isn't sure what came with it.".into()),
-        [a] => (format!("{} was installed", neat(&a.name, 45)), format!("Shimatsu noted {things} that came with it.")),
-        _ => (format!("{} programs were installed", v.len()), format!("{}. Shimatsu noted {things} that came with them.", neat(&v.iter().map(|a| neat(&a.name, 40)).collect::<Vec<_>>().join(", "), 170))),
+        [a] if n == 0 => (above(&a.name), tr("Shimatsu isn't sure what came with it.").into()),
+        [a] => (above(&a.name), count("Shimatsu noted {n} things that came with it.", n as u64, &[])),
+        _ => (count("{n} programs were installed", v.len() as u64, &[]), count("{names}. Shimatsu noted {n} things that came with them.", n as u64, &[("names", &neat(&v.iter().map(|a| neat(&a.name, 40)).collect::<Vec<_>>().join(", "), 150))])),
     })
 }
 unsafe fn tell(h: HWND) {
     let v = FRESH.lock().map(|mut f| std::mem::take(&mut *f)).unwrap_or_default();
     if !crate::tells() { return; }
+    crate::speak_as_chosen();
     let Some((title, text)) = message(&v) else { return };
     if let Ok(mut s) = SAID.lock() { told(&mut s, &v); }
-    try_log(&format!("said: {title} | {text}"));
+    // The log stays English, whatever the message is written in.
+    try_log(&format!("said: {} installed, {} things came with them: {}", v.len(), v.iter().fold(0usize, |sum, n| sum.saturating_add(n.certain)), v.iter().take(5).map(|a| neat(&a.name, 45)).collect::<Vec<_>>().join(", ")));
     let mut n: NOTIFYICONDATAW = std::mem::zeroed();
     // Windows keeps it back while the person doesn't want to be disturbed. No sound.
     (n.cbSize, n.hWnd, n.uID, n.uFlags, n.dwInfoFlags, n.hBalloonIcon) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1, NIF_INFO, NIIF_USER | NIIF_LARGE_ICON | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME, crate::app_icons().0);
@@ -315,13 +319,14 @@ pub fn clicked(said: &mut Vec<String>) -> String { std::mem::take(said).join("|"
 unsafe fn drop_icon(h: HWND) { let mut n: NOTIFYICONDATAW = std::mem::zeroed(); (n.cbSize, n.hWnd, n.uID) = (size_of::<NOTIFYICONDATAW>() as u32, h, 1); Shell_NotifyIconW(NIM_DELETE, &n); }
 
 unsafe fn menu(h: HWND, x: i32, y: i32) {
+    crate::speak_as_chosen();
     let m = CreatePopupMenu();
     let paused = keep::PAUSE.load(Relaxed);
-    AppendMenuW(m, MF_STRING, OPEN, w!("Open Shimatsu"));
+    AppendMenuW(m, MF_STRING, OPEN, wide(tr("Open Shimatsu")).as_ptr());
     SetMenuDefaultItem(m, OPEN as u32, 0);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    AppendMenuW(m, MF_STRING, PAUSE, if paused { w!("Go on watching") } else { w!("Pause") });
-    AppendMenuW(m, MF_STRING, OFF, w!("Turn off"));
+    AppendMenuW(m, MF_STRING, PAUSE, wide(if paused { tr("Go on watching") } else { tr("Pause||watching, in the menu of the icon beside the clock") }).as_ptr());
+    AppendMenuW(m, MF_STRING, OFF, wide(tr("Turn off")).as_ptr());
     // Without this, the menu wouldn't close when the person clicks elsewhere.
     SetForegroundWindow(h);
     let c = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, x, y, h, null());
@@ -419,13 +424,27 @@ mod tests {
         let one = |name: &str, certain| keep::Noted { key: "K".into(), certain, unsure: 0, name: name.into(), first: true, file: "1-0.txt".into() };
         assert_eq!(message(&[]), None);
         assert_eq!(message(&[one("Lantern", 42)]).unwrap(), ("Lantern was installed".to_string(), "Shimatsu noted 42 things that came with it.".to_string()));
-        assert_eq!([0, 999, 1000, 1234567].map(crate::ui::commas), ["0", "999", "1,000", "1,234,567"]);
-        assert_eq!(message(&[one("Lantern", 1)]).unwrap().1, "Shimatsu noted one thing that came with it.");
+        assert_eq!([0, 999, 1000, 1234567].map(crate::words::number), ["0", "999", "1,000", "1,234,567"]);
+        assert_eq!(message(&[one("Lantern", 1)]).unwrap().1, "Shimatsu noted 1 thing that came with it.");
         let long: Vec<_> = (0..40).map(|i| one(&format!("{}\r\n\u{202e}{i}", "𠮷".repeat(90)), usize::MAX)).collect();
         for v in [&long[..1], &long[..2], &long[..]] {
             let (a, b) = message(v).unwrap();
             assert!(a.encode_utf16().count() < 64 && b.encode_utf16().count() < 256, "{} {}", a.encode_utf16().count(), b.encode_utf16().count());
             assert!(!a.contains('\n') && !b.contains('\n'));
+        }
+    }
+    /// Windows cuts a message off without a word: 63 letters above, 255 below, 127 beside the icon.
+    #[test]
+    fn messages_fit_in_every_language() {
+        use crate::words::{set, Lang};
+        let one = |i: usize, certain| keep::Noted { key: "K".into(), certain, unsure: 0, name: format!("{i} {}", "Made-up name ".repeat(12)), first: true, file: "1-0.txt".into() };
+        for l in Lang::ALL {
+            set(l);
+            for v in [vec![one(1, 0)], vec![one(1, 1)], vec![one(1, 22_000)], (0..5000).map(|i| one(i, 4000)).collect()] {
+                let (a, b) = message(&v).unwrap();
+                assert!(a.encode_utf16().count() < 64 && b.encode_utf16().count() < 256, "{l:?}: {a} | {b}");
+            }
+            for s in [tr("Shimatsu: paused"), tr("Shimatsu: watching installations")] { assert!(s.encode_utf16().count() < 128); }
         }
     }
     #[test]

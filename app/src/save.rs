@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 //! The list of programs as a file: a table for Excel and the like, or plain text to read or print.
-use crate::{demo::Prog, wide};
+use crate::{demo::Prog, wide, words::{fill, tr}};
 use shimatsu_list::{From, Program};
 use windows_sys::Win32::{Foundation::*, Globalization::GetLocaleInfoEx, System::SystemInformation::GetLocalTime, UI::Controls::Dialogs::*};
 
@@ -61,10 +61,10 @@ pub fn words(file: &str, progs: &[Prog], real: &[Program]) -> String { if file.t
 /// Windows' own box for where it goes. It asks before it replaces a file.
 pub fn pick(h: HWND) -> Option<String> {
     let mut b = vec![0u16; 4096];
-    let name = wide(&format!("Programs {}", iso(today())));
+    let name = wide(&fill("Programs {date}||name of a file", &[("date", &iso(today()))]));
     b[..name.len()].copy_from_slice(&name);
-    let filter: Vec<u16> = "Table, for Excel and others (*.csv)\0*.csv\0Text (*.txt)\0*.txt\0".encode_utf16().chain([0]).collect();
-    let (title, ending) = (wide("Save the list of programs"), wide("csv"));
+    let filter: Vec<u16> = format!("{}\0*.csv\0{}\0*.txt\0", tr("Table, for Excel and others (*.csv)"), tr("Text (*.txt)")).encode_utf16().chain([0]).collect();
+    let (title, ending) = (wide(tr("Save the list of programs")), wide("csv"));
     unsafe {
         let mut o: OPENFILENAMEW = std::mem::zeroed();
         o.lStructSize = size_of::<OPENFILENAMEW>() as u32;

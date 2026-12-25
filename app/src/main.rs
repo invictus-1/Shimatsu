@@ -23,11 +23,16 @@ mod tray;
 mod turn;
 mod ui;
 mod update;
+mod words;
+mod words_said;
+#[cfg(test)]
+mod words_list;
 
 use gfx::R;
 use std::{cell::{Cell, RefCell}, path::PathBuf, ptr::{null, null_mut}, time::Instant};
 use theme::THEMES;
 use ui::{Act, After, App, Page};
+use words::tr;
 use windows_sys::{
     w,
     Win32::{
@@ -234,6 +239,10 @@ fn demo_has_no_settings_file() {
 static UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Should the tray part say what it noted? The window writes that, and only the window.
 pub fn tells() -> bool { settings_file(false).is_none_or(|p| settings::read(&p).is_some_and(|s| !s.lines().any(|l| l.trim() == "tell=1"))) }
+/// The tray part speaks what the window's settings say, each time it says something.
+pub fn speak_as_chosen() { words::speak(settings_file(false).and_then(|p| settings::read(&p)).and_then(|s| chosen(&s))); }
+/// The language in the settings. None: as Windows, also if it's damaged or unknown.
+fn chosen(settings: &str) -> Option<words::Lang> { settings.lines().filter_map(|l| l.trim().strip_prefix("lang=")).next_back().and_then(words::Lang::from_tag) }
 /// Returns the saved window rectangle and whether it was maximized.
 fn load(a: &mut App, demo: bool) -> (Option<R>, bool) {
     let (mut rect, mut max) = (None, false);
@@ -435,11 +444,13 @@ fn main() {
     #[cfg(feature = "try")]
     if args.get(1).is_some_and(|a| a == "--always-try") && std::env::var("USERNAME").is_ok_and(|u| u == "WDAGUtilityAccount") { println!("{} {}", match args.get(2).map_or("", |s| s) { "on" => tray::turn_on(), "off" => tray::turn_off(), _ => true }, tray::is_on()); return; }
     // Shimatsu's own setup and uninstaller.
+    words::speak(None);
     if let Some(c) = setup::from_args(&args) { std::process::exit(c as i32); }
     let exe = std::env::current_exe().unwrap_or_default();
     if let Some(m) = setup::mode(&args, &exe) {
         let mut a = App::new(1.0);
         load(&mut a, false);
+        words::speak(None);
         std::process::exit(setup::run(m, args.iter().any(|a| a == "--quiet"), a.theme, (a.prefs.motion != 0).then_some(())));
     }
     if let Some(i) = args.iter().position(|a| a == "--film") { let d = PathBuf::from(args.get(i + 1).map_or("film", |s| s)); let _ = std::fs::create_dir_all(&d); return setup::film(&d); }
@@ -464,6 +475,7 @@ fn main() {
     unsafe {
         let mut app = App::new(GetDpiForSystem() as f32 / 96.0);
         let (rect, max) = load(&mut app, demo);
+        app.speak();
         if let Some(t) = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)).and_then(|id| THEMES.iter().position(|t| t.id == id)) { app.theme = t; }
         let mut anim = 1;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut anim as *mut _ as *mut _, 0);
@@ -970,8 +982,8 @@ fn KINDS_NAME(k: usize) -> &'static str { demo::KINDS.get(k).copied().unwrap_or(
 fn pick_setup(h: HWND) -> Option<String> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut b = vec![0u16; 4096];
-    let filter: Vec<u16> = "Setups (*.exe, *.msi)\0*.exe;*.msi\0".encode_utf16().chain([0]).collect();
-    let title = wide("Pick a setup to watch");
+    let filter: Vec<u16> = format!("{}\0*.exe;*.msi\0", tr("Setups (*.exe, *.msi)")).encode_utf16().chain([0]).collect();
+    let title = wide(tr("Pick a setup to watch"));
     unsafe {
         let mut o: OPENFILENAMEW = std::mem::zeroed();
         o.lStructSize = size_of::<OPENFILENAMEW>() as u32;

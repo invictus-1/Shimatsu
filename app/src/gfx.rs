@@ -41,11 +41,44 @@ pub struct Canvas {
     pub scale: f32, fonts: Vec<HFONT>, clip: R, pending: bool, masks: HashMap<(*const u8, i32), Vec<u8>>,
 }
 
+impl Drop for Canvas {
+    // The DC first: what is chosen into it can't be freed.
+    fn drop(&mut self) {
+        unsafe {
+            DeleteDC(self.dc);
+            if !self.bmp.is_null() { DeleteObject(self.bmp); }
+            for f in self.fonts.drain(..) { DeleteObject(f); }
+        }
+    }
+}
+
+/// Chinese and Japanese letters and their marks. Korean puts spaces between words, so its lines end there.
+fn wide_letter(c: u16) -> bool { matches!(c, 0x3000..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xff60) }
+fn closes(c: u16) -> bool { char::from_u32(c as u32).is_some_and(|c| "、。，．・：；！？）］｝」』】〉》〕…ーぁぃぅぇぉっゃゅょァィゥェォッャュョ,.:;!?)]}”’%".contains(c)) }
+fn opens(c: u16) -> bool { char::from_u32(c as u32).is_some_and(|c| "（［｛「『【〈《〔([{“‘".contains(c)) }
 fn cref(c: u32) -> COLORREF { (c >> 16 & 255) | (c & 0xff00) | (c & 255) << 16 }
 pub fn blend(a: u32, b: u32, t: u32) -> u32 { // t 0..=255, share of a
     let u = 255 - t;
     let f = |s: u32| ((a >> s & 255) * t + (b >> s & 255) * u + 127) / 255;
     f(16) << 16 | f(8) << 8 | f(0)
+}
+
+// What didn't fit where it was drawn, and where each text stands, for the tests of the room.
+#[cfg(test)]
+thread_local! {
+    pub static CUT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub static DRAWN: std::cell::RefCell<Vec<(R, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Both lists begin anew. What was drawn before this is given back: the texts that were cut, and pairs that stand on each other.
+#[cfg(test)]
+pub fn drawn() -> (Vec<String>, Vec<(String, String)>) {
+    let cut = CUT.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let all = DRAWN.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    let mut on = vec![];
+    for (i, (a, s)) in all.iter().enumerate() {
+        for (b, o) in &all[i + 1..] { let c = a.and(*b); if c.w > 2 && c.h > 5 { on.push((s.clone(), o.clone())); } }
+    }
+    (cut, on)
 }
 
 impl Canvas {
@@ -61,7 +94,7 @@ impl Canvas {
             self.scale = scale; self.masks.clear();
             SelectObject(self.dc, GetStockObject(SYSTEM_FONT));
             for f in self.fonts.drain(..) { DeleteObject(f); }
-            let text = "Segoe UI Variable Text"; let mono = "Cascadia Mono";
+            let text = crate::words::face(); let mono = "Cascadia Mono";
             for (face, px, weight) in [(text, 14.0, 400), (text, 14.0, 600), (text, 14.0, 600), (text, 13.0, 400), (text, 12.0, 400), (text, 12.0, 600), (text, 12.5, 400), (mono, 13.0, 400), (mono, 13.0, 700), (mono, 12.5, 400),
                 (text, 21.0, 600), (text, 18.0, 600), (text, 15.5, 400), (text, 13.0, 700), (text, 23.0, 700), ("Yu Mincho", 25.0, 600)] {
                 self.fonts.push(CreateFontW(-(px * scale).round() as i32, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, 0, 0, 6 /* CLEARTYPE_NATURAL_QUALITY */, 0, wide(face).as_ptr()));
@@ -221,6 +254,8 @@ impl Canvas {
         let mut u: Vec<u16> = s.encode_utf16().take(2048).collect();
         let n = self.fit(&u, r.w);
         if n < u.len() {
+            #[cfg(test)]
+            CUT.with(|c| c.borrow_mut().push(s.to_string()));
             let dots = self.width(f, "…");
             let mut n = self.fit(&u, r.w - dots);
             if n > 0 && (0xD800..0xDC00).contains(&u[n - 1]) { n -= 1; }
@@ -229,6 +264,8 @@ impl Canvas {
         let mut z = SIZE::default();
         unsafe {
             GetTextExtentPoint32W(self.dc, u.as_ptr(), u.len() as i32, &mut z);
+            #[cfg(test)]
+            DRAWN.with(|c| c.borrow_mut().push((R::new(if right { r.right() - z.cx } else { r.x }, r.y + (r.h - z.cy) / 2, z.cx, z.cy).and(v), String::from_utf16_lossy(&u))));
             if v.w > 0 && v.h > 0 {
                 SetTextColor(self.dc, cref(c));
                 let rc = RECT { left: v.x, top: v.y, right: v.right(), bottom: v.bottom() };
@@ -257,10 +294,21 @@ impl Canvas {
         while i < u.len() && out.len() < max {
             let rest = &u[i..];
             let mut n = self.fit(rest, w).max(1);
-            if n < rest.len() { if let Some(k) = rest[..n].iter().rposition(|&c| c == 32 || c == 92) { if k > n / 3 { n = k + 1; } } }
+            if n < rest.len() {
+                // Chinese and Japanese have no spaces: a line may end between any two of their letters, but none begins
+                // with a mark that closes something, and none ends with one that opens it.
+                let most = n;
+                let ends = |k: usize| matches!(rest[k - 1], 32 | 92) || (wide_letter(rest[k - 1]) || wide_letter(rest[k])) && !closes(rest[k]) && !opens(rest[k - 1]) && rest[k] != 32;
+                if let Some(k) = (1..=n).rev().find(|&k| ends(k)) { if k > n / 3 { n = k; } }
+                if n == most && n > 1 && (0xDC00..0xE000).contains(&rest[n]) { n -= 1; }
+            }
             let mut l = String::from_utf16_lossy(&rest[..n]);
             i += n;
-            if out.len() + 1 == max && i < u.len() { l.push('…'); }
+            if out.len() + 1 == max && i < u.len() {
+                #[cfg(test)]
+                CUT.with(|c| c.borrow_mut().push(s.to_string()));
+                l.push('…');
+            }
             out.push(l.trim().to_string());
         }
         out

@@ -9,6 +9,8 @@ use crate::{
     gfx::{blend, Canvas, R, F},
     icons as ic,
     theme::{kinds, Theme, THEMES},
+    words::{self, count, fill, key, number, sentences, tr, Lang},
+    words_said::{list as names_of, place as place_of, said, title as title_of},
 };
 
 pub const TOP: f32 = 60.0;
@@ -22,12 +24,12 @@ const FOOT: f32 = 62.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page { Programs, Leftovers, Watch, History, Startup, Settings }
-pub const PAGES: [(Page, &str, &str); 6] = [(Page::Programs, "Programs", ic::GRID), (Page::Leftovers, "Leftovers", ic::BROOM), (Page::Watch, "Watch", ic::EYE), (Page::History, "History", ic::HISTORY), (Page::Startup, "Startup", ic::POWER), (Page::Settings, "Settings", ic::SETTINGS)];
+pub const PAGES: [(Page, &str, &str); 6] = [(Page::Programs, key("Programs"), ic::GRID), (Page::Leftovers, key("Leftovers"), ic::BROOM), (Page::Watch, key("Watch||page"), ic::EYE), (Page::History, key("History"), ic::HISTORY), (Page::Startup, key("Startup||page"), ic::POWER), (Page::Settings, key("Settings"), ic::SETTINGS)];
 
-const HINT: &str = "Undo can't bring back what a program's own uninstaller deleted. Install it again, and undo returns its settings.";
+const HINT: &str = key("Undo can't bring back what a program's own uninstaller deleted. Install it again, and undo returns its settings.");
 /// Shown above the programs.
 const HIDDEN: usize = 5;
-pub const FILTERS: [&str; 6] = ["All", "Large", "New", "Not used lately", "Store", "Hidden"];
+pub const FILTERS: [&str; 6] = [key("All||filter: every program"), key("Large||filter: programs"), key("New||filter: programs"), key("Not used lately||filter: programs"), key("Store||filter: programs"), key("Hidden||filter: programs")];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
@@ -110,21 +112,20 @@ pub struct Prefs {
     /// When it last asked by itself, in seconds since 1970.
     pub checked: u64,
     pub point: bool,
+    /// The language it's shown in, or none: the same as Windows.
+    pub lang: Option<Lang>,
 }
 pub const KEEP: [u64; 3] = [7, 30, 90];
-impl Default for Prefs { fn default() -> Prefs { Prefs { motion: 0, keep: 1, tick: 0, quiet: 1, tell: 0, updates: 0, checked: 0, point: false } } }
+impl Default for Prefs { fn default() -> Prefs { Prefs { motion: 0, keep: 1, tick: 0, quiet: 1, tell: 0, updates: 0, checked: 0, point: false, lang: None } } }
 impl Prefs {
     pub fn days(&self) -> u64 { KEEP[(self.keep as usize).min(KEEP.len() - 1)] }
-    pub fn text(&self) -> String { format!("motion={}\nkeep={}\ntick={}\nquiet={}\ntell={}\nupdates={}\nchecked={}\npoint={}\n", self.motion, self.days(), self.tick, self.quiet, self.tell, self.updates, self.checked, self.point as u8) }
+    pub fn text(&self) -> String { format!("motion={}\nkeep={}\ntick={}\nquiet={}\ntell={}\nupdates={}\nchecked={}\npoint={}\n", self.motion, self.days(), self.tick, self.quiet, self.tell, self.updates, self.checked, self.point as u8) + &self.lang.map_or(String::new(), |l| format!("lang={}\n", l.tag())) }
     pub fn read(&mut self, k: &str, v: &str) {
+        // One it doesn't know is the same as Windows'.
+        if k == "lang" { self.lang = Lang::from_tag(v.trim()); return; }
         let Ok(n) = v.parse::<u64>() else { return };
         match k { "motion" => self.motion = n.min(1) as u8, "keep" => self.keep = KEEP.iter().position(|&d| d == n).unwrap_or(1) as u8, "tick" => self.tick = n.min(1) as u8, "quiet" => self.quiet = n.min(2) as u8, "tell" => self.tell = n.min(1) as u8, "updates" => self.updates = n.min(1) as u8, "checked" => self.checked = n, "point" => self.point = n == 1, _ => {} }
     }
-}
-/// 1240 as "1,240".
-pub fn commas(n: usize) -> String {
-    let s = n.to_string();
-    s.bytes().enumerate().flat_map(|(i, b)| (i > 0 && (s.len() - i) % 3 == 0).then_some(',').into_iter().chain([b as char])).collect()
 }
 /// Where a thing is, as it can be pasted: without the words in front of it.
 /// A place in the registry, as Registry Editor can go to it. Only a whole name under one of the registry's roots.
@@ -282,18 +283,17 @@ pub struct App {
 
 fn size(b: u64) -> String {
     let f = b as f64;
-    if b < 1024 { format!("{b} B") } else if f < 1024.0 * 1024.0 { format!("{:.0} KB", f / 1024.0) } else if f < 1000.0 * 1048576.0 { format!("{:.0} MB", f / 1048576.0) } else if f < 10.0 * 1073741824.0 { format!("{:.2} GB", f / 1073741824.0) } else { format!("{:.1} GB", f / 1073741824.0) }
+    let (n, digits, unit) = if b < 1024 { (f, 0, "B") } else if f < 1024.0 * 1024.0 { (f / 1024.0, 0, "KB") } else if f < 1000.0 * 1048576.0 { (f / 1048576.0, 0, "MB") } else if f < 10.0 * 1073741824.0 { (f / 1073741824.0, 2, "GB") } else { (f / 1073741824.0, 1, "GB") };
+    format!("{} {}", words::decimal(n, digits), words::unit(unit))
 }
 /// "1,410 MB": the parts of one program, all in the same unit so they can be compared.
 fn mb(b: u64) -> String {
-    if b == 0 { return "None".into(); }
+    if b == 0 { return tr("None||no bytes, no things").into(); }
     if b < 1 << 20 { return size(b); }
-    let m = (b as f64 / 1048576.0).round() as u64;
-    if m >= 1000 { format!("{},{:03} MB", m / 1000, m % 1000) } else { format!("{m} MB") }
+    format!("{} {}", number((b as f64 / 1048576.0).round() as u64), words::unit("MB"))
 }
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-fn day_short((y, m, d): (u16, u16, u16)) -> String { if !(1..=12).contains(&m) { return "Not known".into(); } format!("{d} {} {y}", &MONTHS[m as usize - 1][..3]) }
-fn day_long((y, m, d): (u16, u16, u16)) -> String { if !(1..=12).contains(&m) { return "Not known".into(); } format!("{d} {} {y}", MONTHS[m as usize - 1]) }
+fn day_short(d: (u16, u16, u16)) -> String { if !(1..=12).contains(&d.1) { return tr("Not known").into(); } words::day_short(d) }
+fn day_long(d: (u16, u16, u16)) -> String { if !(1..=12).contains(&d.1) { return tr("Not known").into(); } words::day_long(d) }
 fn unix() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 /// Days since 1970 for a calendar day.
 fn days((y, m, d): (u16, u16, u16)) -> i64 {
@@ -308,7 +308,7 @@ fn color_of(name: &str) -> u32 {
     const C: [u32; 12] = [0x1f6f8b, 0x3b7d3f, 0x7a5230, 0xc8502b, 0xc43d57, 0xa8620e, 0x5b5fa8, 0x46587a, 0x2a7fb5, 0x8c2f39, 0xa9690f, 0x6a4ca0];
     C[name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) as usize % C.len()]
 }
-/// "Today", "3 days ago": from Windows' count of 100 ns since 1601.
+/// "Today", "3 days ago": from Windows' count of 100 ns since 1601. In English, as the filter reads it; `said` shows it.
 fn ago(ft: Option<u64>) -> String {
     let Some(ft) = ft else { return "Not known".into() };
     let secs = (ft / 10_000_000).saturating_sub(11_644_473_600);
@@ -541,6 +541,13 @@ impl App {
             Past { color: color_of(&name), name, what, bytes: j.bytes, left, job: Some(j.id), things: j.what }
         }).collect();
     }
+    /// Everything in the chosen language from now on, with the letters it's written in.
+    pub fn speak(&mut self) {
+        words::speak(self.prefs.lang);
+        self.menu = None;
+        let scale = self.cv.scale;
+        self.cv.set_scale(scale);
+    }
     pub fn t(&self) -> &'static Theme { &THEMES[self.theme] }
     pub fn p(&self, v: f32) -> i32 { self.cv.px(v) }
 
@@ -567,7 +574,7 @@ impl App {
         (0..self.progs.len()).filter(|&i| {
             let p = &self.progs[i];
             if self.hidden(p) != (self.filter == HIDDEN) { return false; }
-            let by = match self.filter { 1 => p.bytes >= 500 << 20, 2 => p.age <= 30, 3 => p.used.contains("month") || p.used == "Never", 4 => p.tag == Tag::Store, _ => true };
+            let by = match self.filter { 1 => p.bytes >= 500 << 20, 2 => p.age <= 30, 3 => p.used.contains("month") || p.used.contains("year") || p.used == "Never", 4 => p.tag == Tag::Store, _ => true };
             by && (f.is_empty() || p.name.to_lowercase().contains(&f) || p.maker.to_lowercase().contains(&f))
         }).collect()
     }
@@ -809,6 +816,8 @@ impl App {
                     3 => self.prefs.quiet = k,
                     9 => self.prefs.updates = k,
                     10 => self.prefs.point = k == 1,
+                    // Shown at once: what is kept here is English, and only what is drawn is translated.
+                    11 => { self.prefs.lang = (k as usize).checked_sub(1).and_then(|i| Lang::ALL.get(i)).copied(); self.speak(); }
                     4 => {
                         if !self.is_live() { (self.always.on, self.always.runs, self.always.paused) = (k == 1, k == 1, false); return; }
                         let done = if k == 0 { crate::tray::turn_off() } else if self.always.runs && self.always.on { crate::tray::go_on() } else { crate::tray::turn_on() };
@@ -1017,47 +1026,47 @@ impl App {
     fn open_menu(&mut self, a: Act, x: i32, y: i32, sel: Option<usize>) {
         if self.busy() { return; }
         let mut items: Vec<(String, Act)> = vec![];
-        let disk = |place: &str| if std::path::Path::new(place).is_dir() { "Open folder" } else { "Show in Explorer" };
+        let disk = |place: &str| if std::path::Path::new(place).is_dir() { tr("Open folder") } else { tr("Show in Explorer") };
         match a {
             Act::Pick(i) | Act::Tick(i) if self.page == Page::Programs => {
                 let Some(p) = self.progs.get(i).cloned() else { return };
                 // Uninstall stays first, where it always was; Hide comes after the ticking.
                 if self.filter != HIDDEN && Self::tickable(&p) {
-                    items.push((format!("Uninstall {}", p.name), Act::UninstallOne));
-                    items.push((if p.ticked { "Untick".into() } else { "Tick, to uninstall several".into() }, Act::Tick(i)));
+                    items.push((fill("Uninstall {name}", &[("name", &p.name)]), Act::UninstallOne));
+                    items.push((if p.ticked { tr("Untick").into() } else { tr("Tick, to uninstall several").into() }, Act::Tick(i)));
                 }
-                if !self.busy() && !self.loading { items.push((if self.filter == HIDDEN { "Show in All" } else { "Hide from All" }.into(), Act::Visibility(i))); }
-                if !p.folder.is_empty() && self.is_live() { items.push(("Open its folder".into(), Act::Open(0))); items.push(("Copy where it is".into(), Act::Copy(0))); }
-                items.push(("Copy its name".into(), Act::Copy(3)));
+                if !self.busy() && !self.loading { items.push((if self.filter == HIDDEN { tr("Show in All") } else { tr("Hide from All") }.into(), Act::Visibility(i))); }
+                if !p.folder.is_empty() && self.is_live() { items.push((tr("Open its folder").into(), Act::Open(0))); items.push((tr("Copy where it is").into(), Act::Copy(0))); }
+                items.push((tr("Copy its name").into(), Act::Copy(3)));
             }
             Act::Item(g, i) | Act::ItemTick(g, i) => {
                 let Some(it) = self.groups.get(g).and_then(|gr| gr.items.get(i)).cloned() else { return };
-                if !it.locked { items.push((if it.ticked { "Untick".into() } else { "Tick, to clean it up".into() }, Act::ItemTick(g, i))); }
+                if !it.locked { items.push((if it.ticked { tr("Untick").into() } else { tr("Tick, to clean it up").into() }, Act::ItemTick(g, i))); }
                 if it.folder && self.is_live() { items.push((disk(&it.place).into(), Act::Open(1))); }
-                if self.is_live() && regkey(&it.place).is_some() { items.push(("Open in Registry Editor".into(), Act::Regedit(1))); }
-                items.push(("Copy where it is".into(), Act::Copy(1)));
+                if self.is_live() && regkey(&it.place).is_some() { items.push((tr("Open in Registry Editor").into(), Act::Regedit(1))); }
+                items.push((tr("Copy where it is").into(), Act::Copy(1)));
             }
             Act::WRow(i) => {
                 let Some(it) = self.witems.get(i).cloned() else { return };
                 if it.folder { items.push((disk(&it.place).into(), Act::Open(2))); }
-                if regkey(&it.place).is_some() { items.push(("Open in Registry Editor".into(), Act::Regedit(2))); }
-                items.push(("Copy where it is".into(), Act::Copy(2)));
+                if regkey(&it.place).is_some() { items.push((tr("Open in Registry Editor").into(), Act::Regedit(2))); }
+                items.push((tr("Copy where it is").into(), Act::Copy(2)));
             }
             Act::HRow(i) | Act::Undo(i) | Act::Erase(i) => {
-                items.push(("Undo, bring it back".into(), Act::Undo(i)));
-                items.push((if self.opened == Some(i) { "Hide what's in it" } else { "Show what's in it" }.into(), Act::HRow(i)));
-                items.push(("Delete it for good…".into(), Act::Erase(i)));
+                items.push((tr("Undo, bring it back").into(), Act::Undo(i)));
+                items.push((if self.opened == Some(i) { tr("Hide what's in it") } else { tr("Show what's in it") }.into(), Act::HRow(i)));
+                items.push((tr("Delete it for good…").into(), Act::Erase(i)));
             }
             Act::Start(i) => {
                 let Some(s) = self.starts.get(i).cloned() else { return };
-                if !s.locked { items.push((if s.on { "Turn off".into() } else { "Turn on".into() }, Act::Start(i))); }
+                if !s.locked { items.push((if s.on { tr("Turn off").into() } else { tr("Turn on").into() }, Act::Start(i))); }
                 if let Some(e) = &s.entry {
-                    if !e.gone && !e.path.is_empty() { items.push(("Show its file in Explorer".into(), Act::Open(3))); }
-                    items.push(("Copy where it is".into(), Act::Copy(4)));
+                    if !e.gone && !e.path.is_empty() { items.push((tr("Show its file in Explorer").into(), Act::Open(3))); }
+                    items.push((tr("Copy where it is").into(), Act::Copy(4)));
                 }
                 if items.is_empty() { return; }
             }
-            Act::ShowRecord(i) => { items.push(("Show what came with it".into(), Act::ShowRecord(i))); if self.is_live() { items.push(("Delete this list".into(), Act::DropRecord(i))); } }
+            Act::ShowRecord(i) => { items.push((tr("Show what came with it").into(), Act::ShowRecord(i))); if self.is_live() { items.push((tr("Delete this list").into(), Act::DropRecord(i))); } }
             _ => return,
         }
         self.menu = Some(Menu { x, y, items, sel });
@@ -1225,6 +1234,8 @@ impl App {
         if self.scroll > self.room + 0.5 { self.scroll = self.room; self.draw(); }
     }
     fn draw(&mut self) {
+        #[cfg(test)]
+        crate::gfx::drawn();
         self.hits.clear();
         self.labels.clear();
         self.tips.clear();
@@ -1332,7 +1343,7 @@ impl App {
         let fb = R::new(rail, (top - self.p(34.0)) / 2, self.p(300.0), self.p(34.0));
         let from = fb.right() + self.p(16.0);
         if self.side {
-            self.button(fb.x, (top - self.p(36.0)) / 2, false, false, Some(ic::LEFT), "Back to the list", Act::Side(false));
+            self.button(fb.x, (top - self.p(36.0)) / 2, false, false, Some(ic::LEFT), tr("Back to the list"), Act::Side(false));
         } else if self.can_find() {
             let edge = if self.finding { t.accent } else { t.line_strong };
             self.cv.boxed(fb, self.p(6.0), t.sunken, edge);
@@ -1341,7 +1352,7 @@ impl App {
             self.cv.icon(ic::SEARCH, fb.x + self.p(11.0), fb.y + (fb.h - s) / 2, s, t.muted);
             let tx = R::new(fb.x + self.p(39.0), fb.y, fb.w - self.p(50.0), fb.h);
             if self.find.is_empty() {
-                let ph = match self.page { Page::Programs => "Find a program", Page::History => "Find in History", _ => "Find in Startup" };
+                let ph = match self.page { Page::Programs => tr("Find a program"), Page::History => tr("Find in History"), _ => tr("Find in Startup") };
                 self.cv.text(F::Body, tx, t.muted, ph);
                 if self.finding { self.cv.fill(R::new(tx.x, fb.y + self.p(9.0), self.p(1.0).max(1), fb.h - self.p(18.0)), t.ink); }
             } else {
@@ -1398,7 +1409,7 @@ impl App {
             let block = s + self.p(4.0) + self.p(16.0);
             let iy = y + (ih - block) / 2;
             self.cv.icon(path, pad + (w - s) / 2, iy, s, if on { t.accent_ink } else { t.muted });
-            self.cv.text_c(if on { F::RailOn } else { F::Rail }, R::new(pad, iy + s + self.p(4.0), w, self.p(16.0)), if on { t.ink } else { t.muted }, name);
+            self.cv.text_c(if on { F::RailOn } else { F::Rail }, R::new(pad, iy + s + self.p(4.0), w, self.p(16.0)), if on { t.ink } else { t.muted }, tr(name));
             self.hit(r, Act::Page(pg));
         }
     }
@@ -1494,17 +1505,29 @@ impl App {
         self.sep(f.x, f.y, f.w);
         f
     }
-    /// Two lines at the left of a footer: bold first part, then the rest, and a muted second line.
-    /// Up to `right`, where the buttons begin.
-    fn foot_text(&mut self, f: R, right: i32, bold: &str, rest: &str, second: &str) {
+    /// Two lines at the left of a footer: a sentence with what is between `<b>` and `</b>` in bold, and a muted second
+    /// line. Up to `right`, where the buttons begin.
+    fn foot_text(&mut self, f: R, right: i32, first: &str, second: &str) {
         let t = self.t();
         let x = f.x + self.p(PAD);
         let w = (right - self.p(16.0) - x).max(0);
         let lh = self.p(20.0);
-        let y = f.y + (f.h - lh * if second.is_empty() { 1 } else { 2 }) / 2;
-        let bw = self.cv.text(F::Bold, R::new(x, y, w, lh), t.ink, bold);
-        self.cv.text(F::Body, R::new(x + bw, y, w - bw, lh), t.ink, rest);
-        if !second.is_empty() { self.cv.text(F::Body, R::new(x, y + lh, w, lh), t.muted, second); }
+        // A long second line goes on below, in smaller letters.
+        let small = self.p(16.0);
+        let more = if self.cv.width(F::Body, second) > w { self.cv.wrap(F::Small, second, w, if first.is_empty() { 3 } else { 2 }) } else { vec![] };
+        let tall = if first.is_empty() { 0 } else { lh } + if second.is_empty() { 0 } else if more.is_empty() { lh } else { small * more.len() as i32 };
+        let mut y = f.y + (f.h - tall) / 2;
+        if !first.is_empty() {
+            let mut at = 0;
+            for (i, part) in first.split("<b>").enumerate() {
+                let (bold, plain) = if i == 0 { ("", part) } else { part.split_once("</b>").unwrap_or((part, "")) };
+                at += self.cv.text(F::Bold, R::new(x + at, y, w - at, lh), t.ink, bold);
+                at += self.cv.text(F::Body, R::new(x + at, y, w - at, lh), t.ink, plain);
+            }
+            y += lh;
+        }
+        if more.is_empty() { self.cv.text(F::Body, R::new(x, y, w, lh), t.muted, second); }
+        for l in &more { self.cv.text(F::Small, R::new(x, y, w, small), t.muted, l); y += small; }
     }
     fn pane(&mut self, main: R) -> (R, R) {
         let t = self.t();
@@ -1545,23 +1568,23 @@ impl App {
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         // Head: title, count, filters.
         let hy = list.y + self.p(17.0);
-        let tw = self.cv.text(F::Title, R::new(x0, hy, w, self.p(26.0)), t.ink, "Programs");
+        let tw = self.cv.text(F::Title, R::new(x0, hy, w, self.p(26.0)), t.ink, tr("Programs"));
         let total: u64 = self.progs.iter().map(|p| p.bytes).fold(0, u64::saturating_add);
-        let count = format!("{} programs, {}", self.progs.len(), size(total));
+        let all = count("{n} programs, {size}", self.progs.len() as u64, &[("size", &size(total))]);
         let mut fx = list.right() - self.p(PAD);
         for i in (0..FILTERS.len()).rev() {
             let on = self.filter == i;
             let f = if on { F::Bold } else { F::Body };
-            let fw = self.cv.width(f, FILTERS[i]) + self.p(if w < self.p(620.0) { 10.0 } else { 22.0 });
+            let fw = self.cv.width(f, tr(FILTERS[i])) + self.p(if w < self.p(620.0) { 10.0 } else { 22.0 });
             fx -= fw;
             let r = R::new(fx, hy - self.p(2.0), fw, self.p(30.0));
             if on { self.cv.round(r, self.p(6.0), t.soft); } else if self.hot(Act::Filter(i)) { self.cv.round(r, self.p(6.0), t.raised); }
-            self.cv.text_c(f, r, if on { t.ink } else { t.muted }, FILTERS[i]);
+            self.cv.text_c(f, r, if on { t.ink } else { t.muted }, tr(FILTERS[i]));
             self.hit(r, Act::Filter(i));
             fx -= self.p(4.0);
         }
         let cx = x0 + tw + self.p(14.0);
-        if self.cv.width(F::Body, &count) <= fx - self.p(12.0) - cx { self.cv.text(F::Body, R::new(cx, hy, fx - cx, self.p(26.0)), t.muted, &count); }
+        if self.cv.width(F::Body, &all) <= fx - self.p(12.0) - cx { self.cv.text(F::Body, R::new(cx, hy, fx - cx, self.p(26.0)), t.muted, &all); }
         // Column heads.
         let th = list.y + self.p(17.0 + 26.0 + 12.0);
         // Name, made by, size, installed, last used: the last, the maker and the day go first when there is no room.
@@ -1578,7 +1601,7 @@ impl App {
         let mut n = 0;
         for (i, k) in [0usize, 0, 0, 1, 2, 3, 4].into_iter().enumerate() { if keep[k] { cols[i] = got[n]; n += 1; } }
         let hr = R::new(list.x, th, list.w, self.p(32.0));
-        for (i, s) in ["", "", "Name", "Made by", "Size", "Installed", "Last used"].iter().enumerate() {
+        for (i, s) in ["", "", tr("Name"), tr("Made by||column: who made the program"), tr("Size"), tr("Installed||column: the day"), tr("Last used||column: when")].iter().enumerate() {
             if cols[i].1 == 0 { continue; }
             let c = R::new(cols[i].0, hr.y, cols[i].1, hr.h);
             if i == 4 { self.cv.text_r(F::Small, c, t.muted, s); } else { self.cv.text(F::Small, c, t.muted, s); }
@@ -1611,7 +1634,7 @@ impl App {
             }
             y += h;
         }
-        if shown.is_empty() { let say = if self.loading { "Reading the list of programs…" } else { "No program matches." }; self.cv.text_c(F::Body, R::new(body.x, body.y + self.p(40.0), body.w, self.p(20.0)), t.muted, say); }
+        if shown.is_empty() { let say = if self.loading { tr("Reading the list of programs…") } else { tr("No program matches.") }; self.cv.text_c(F::Body, R::new(body.x, body.y + self.p(40.0), body.w, self.p(20.0)), t.muted, say); }
         self.cv.unclip(old);
         // Footer.
         let f = self.foot(list);
@@ -1620,57 +1643,57 @@ impl App {
         let by = f.y + (f.h - self.p(36.0)) / 2;
         if let Some(st) = self.stage.clone() {
             let round = self.round.clone();
-            let at = |n: &str| round.iter().position(|r| r == n).map_or(String::new(), |i| if round.len() > 1 { format!("{} of {}: ", i + 1, round.len()) } else { String::new() });
+            let at = |n: &str| round.iter().position(|r| r == n).map_or(String::new(), |i| if round.len() > 1 { format!("<b>{}</b> ", fill("{i} of {n}:||which of several programs goes now", &[("i", &(i + 1)), ("n", &round.len())])) } else { String::new() });
             let several = self.round.len() > 1;
-            let stop = if self.stopping { "Stopping after this one" } else { "Stop after this one" };
+            let stop = if self.stopping { tr("Stopping after this one") } else { tr("Stop after this one") };
             match st {
                 Stage::Hung { name, waiting, mins, can_stop, .. } => {
-                    let list: Vec<(bool, Option<&'static str>, &str, Act)> = if can_stop { vec![(false, None, "Stop it and go on", Act::StopIt), (true, None, "Wait longer", Act::Wait)] } else { vec![(true, None, "Wait longer", Act::Wait)] };
+                    let list: Vec<(bool, Option<&'static str>, &str, Act)> = if can_stop { vec![(false, None, tr("Stop it and go on"), Act::StopIt), (true, None, tr("Wait longer"), Act::Wait)] } else { vec![(true, None, tr("Wait longer"), Act::Wait)] };
                     let left = self.buttons_right(f.right() - self.p(PAD), by, &list);
-                    let what = if waiting.is_empty() { String::new() } else { format!("Still running: {}. ", waiting.join(", ")) };
-                    let second = if can_stop { format!("{what}Its window may be waiting for you.") } else { format!("{what}It has administrator rights, so only you can close it.") };
-                    self.foot_text(f, left, &format!("{}{name}", at(&name)), &format!("'s uninstaller has run for {mins} minutes"), &second);
+                    let what = if waiting.is_empty() { String::new() } else { fill("Still running: {names}.", &[("names", &waiting.join(", "))]) };
+                    let second = sentences(&[&what, if can_stop { tr("Its window may be waiting for you.") } else { tr("It has administrator rights, so only you can close it.") }]);
+                    self.foot_text(f, left, &(at(&name) + &count("<b>{name}</b>'s uninstaller has run for {n} minutes", mins as u64, &[("name", &name)])), &second);
                 }
                 Stage::Unsaved { name, why, .. } => {
-                    let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Uninstall anyway", Act::Wait), (true, None, "Leave it installed", Act::StopIt)]);
-                    self.foot_text(f, left, &format!("{}{name}", at(&name)), "'s settings couldn't be saved", &format!("{why} Undo couldn't bring its settings back."));
+                    let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, tr("Uninstall anyway"), Act::Wait), (true, None, tr("Leave it installed"), Act::StopIt)]);
+                    self.foot_text(f, left, &(at(&name) + &fill("<b>{name}</b>'s settings couldn't be saved", &[("name", &name)])), &sentences(&[&said(&why), tr("Undo couldn't bring its settings back.")]));
                 }
                 Stage::Steam(name, _) => {
-                    let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Stop waiting", Act::StopIt)]);
-                    self.foot_text(f, left, &format!("{}{name}", at(&name)), ": Steam asks you", "Say yes there, and Shimatsu sees it go.");
+                    let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, tr("Stop waiting"), Act::StopIt)]);
+                    self.foot_text(f, left, &(at(&name) + &fill("<b>{name}</b>: Steam asks you", &[("name", &name)])), tr("Say yes there, and Shimatsu sees it go."));
                 }
                 st => {
-                    let (name, rest, second) = match st {
-                        Stage::Looking(n) => (n.clone(), ": getting ready".to_string(), "Its settings are saved first, so undo can bring them back.".to_string()),
-                        Stage::Running { name, quiet: true, raised, secs } => (name, format!(": removing it quietly, {secs} s"), if raised { "Windows gave its uninstaller administrator rights.".into() } else { "Without its questions, because you chose several.".into() }),
-                        Stage::Running { name, raised, .. } => (name, ": its uninstaller is open".into(), if raised { "Answer its questions in its own window. Windows gave it administrator rights.".into() } else { "Answer its questions in its own window.".into() }),
-                        Stage::Store(n) => (n, ": Windows is removing it".into(), "For your account only.".into()),
-                        Stage::Finding(n) if round.contains(&n) => (n, ": looking for what stayed".into(), "Nothing is removed until you say so.".into()),
-                        Stage::Finding(what) => (what, String::new(), String::new()),
-                        _ => (String::new(), String::new(), String::new()),
+                    let (name, first, second) = match st {
+                        Stage::Looking(n) => (n.clone(), fill("<b>{name}</b>: getting ready", &[("name", &n)]), tr("Its settings are saved first, so undo can bring them back.")),
+                        Stage::Running { name, quiet: true, raised, secs } => (name.clone(), fill("<b>{name}</b>: removing it quietly, {secs} s", &[("name", &name), ("secs", &secs)]), if raised { tr("Windows gave its uninstaller administrator rights.") } else { tr("Without its questions, because you chose several.") }),
+                        Stage::Running { name, raised, .. } => (name.clone(), fill("<b>{name}</b>: its uninstaller is open", &[("name", &name)]), if raised { tr("Answer its questions in its own window. Windows gave it administrator rights.") } else { tr("Answer its questions in its own window.") }),
+                        Stage::Store(n) => (n.clone(), fill("<b>{name}</b>: Windows is removing it", &[("name", &n)]), tr("For your account only.")),
+                        Stage::Finding(n) if round.contains(&n) => (n.clone(), fill("<b>{name}</b>: looking for what stayed", &[("name", &n)]), tr("Nothing is removed until you say so.")),
+                        Stage::Finding(what) => (String::new(), format!("<b>{}</b>", said(&what)), ""),
+                        _ => (String::new(), String::new(), ""),
                     };
                     let left = if several && round.contains(&name) { self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, stop, Act::Stop)]) } else { f.right() };
-                    self.foot_text(f, left, &format!("{}{name}", at(&name)), &rest, &second);
+                    self.foot_text(f, left, &(at(&name) + &first), second);
                 }
             }
         } else if self.busy() {
             let now = self.going.as_ref().and_then(|g| self.progs.iter().find(|p| p.key == g.key)).map(|p| p.name.clone()).unwrap_or_default();
             let all = self.removed + self.queue.len() + 1;
-            let label = if self.stopping { "Stopping after this one" } else { "Stop after this one" };
+            let label = if self.stopping { tr("Stopping after this one") } else { tr("Stop after this one") };
             let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, label, Act::Stop)]);
-            self.foot_text(f, left, &format!("{} ticked", ticked.len()), &format!(", {}", size(bytes)), &format!("Removing {now}, {} of {all}", self.removed + 1));
+            self.foot_text(f, left, &fill("<b>{n} ticked</b>, {size}", &[("n", &number(ticked.len() as u64)), ("size", &size(bytes))]), &fill("Removing {name}, {i} of {n}", &[("name", &now), ("i", &(self.removed + 1)), ("n", &all)]));
         } else if self.filter == HIDDEN {
-            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Back to All", Act::Filter(0))]);
-            self.foot_text(f, left, "Hidden programs", "", "Show a program in All to select it again.");
+            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, tr("Back to All"), Act::Filter(0))]);
+            self.foot_text(f, left, tr("<b>Hidden programs</b>"), tr("Show a program in All to select it again."));
         } else if ticked.is_empty() {
-            let n = self.notice.clone().unwrap_or_else(|| "Tick programs to remove several, one after the other".into());
-            let left = if self.progs.is_empty() { f.right() } else { self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::SAVE), "Save the list…", Act::SaveList)]) };
-            self.foot_text(f, left, "Nothing ticked", "", &n);
+            let n = self.notice.as_deref().map_or_else(|| tr("Tick programs to remove several, one after the other").into(), said);
+            let left = if self.progs.is_empty() { f.right() } else { self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::SAVE), tr("Save the list…"), Act::SaveList)]) };
+            self.foot_text(f, left, tr("<b>Nothing ticked</b>"), &n);
         } else {
-            let second = self.notice.clone().unwrap_or_else(|| if ticked.iter().all(|&i| self.progs[i].real.and_then(|r| self.real.get(r)).is_some_and(|p| p.guarded)) { "Only its own uninstaller opens, and Windows asks you first".into() } else { "One after the other, backed up first".into() });
-            let label = format!("Uninstall {}", ticked.len());
-            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Clear", Act::Clear), (true, Some(ic::BROOM), &label, Act::Uninstall)]);
-            self.foot_text(f, left, &format!("{} ticked", ticked.len()), &format!(", {}", size(bytes)), &second);
+            let second = self.notice.as_deref().map_or_else(|| if ticked.iter().all(|&i| self.progs[i].real.and_then(|r| self.real.get(r)).is_some_and(|p| p.guarded)) { tr("Only its own uninstaller opens, and Windows asks you first").into() } else { tr("One after the other, backed up first").into() }, said);
+            let label = fill("Uninstall {n}||button: that many programs", &[("n", &ticked.len())]);
+            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, tr("Clear||button: untick all"), Act::Clear), (true, Some(ic::BROOM), &label, Act::Uninstall)]);
+            self.foot_text(f, left, &fill("<b>{n} ticked</b>, {size}", &[("n", &number(ticked.len() as u64)), ("size", &size(bytes))]), &second);
         }
         if !shown.contains(&self.sel) { return; }
         if self.filter == HIDDEN {
@@ -1678,7 +1701,7 @@ impl App {
             let y = pane.y + self.p(20.0);
             let p = &self.progs[self.sel];
             self.cv.text(F::H2, R::new(x, y, pane.w - self.p(36.0), self.p(28.0)), t.ink, &p.name);
-            if !self.busy() { self.button(x, y + self.p(48.0), false, true, None, "Show in All", Act::Visibility(self.sel)); }
+            if !self.busy() { self.button(x, y + self.p(48.0), false, true, None, tr("Show in All"), Act::Visibility(self.sel)); }
         } else { self.program_pane(pane); }
     }
     /// Column positions for widths in points; -1 is the one that takes what is left.
@@ -1712,17 +1735,17 @@ impl App {
         let cell = row(cols[2]);
         let name_w = self.cv.width(F::Semi, &p.name);
         let eye_w = if p.watched { self.p(23.0) } else { 0 };
-        let tag_w = if p.tag != Tag::None { self.cv.width(F::Tag, p.tag.words()) + self.p(20.0) } else { 0 };
+        let tag_w = if p.tag != Tag::None { self.cv.width(F::Tag, tr(p.tag.words())) + self.p(20.0) } else { 0 };
         let (eye, tag) = if name_w + eye_w + tag_w <= cell.w { (true, true) } else if name_w + tag_w <= cell.w { (false, true) } else { (false, false) };
         let old = self.cv.clip(cell);
         let mut nx = cell.x + self.cv.text(F::Semi, cell, t.ink, &p.name) + self.p(8.0);
         if p.watched && eye { let e = self.p(15.0); self.cv.icon(ic::EYE, nx, cy - e / 2, e, t.muted); nx += e + self.p(8.0); }
-        if p.tag != Tag::None && tag { self.tag(nx, cy, p.tag.words(), p.tag == Tag::Broken); }
+        if p.tag != Tag::None && tag { self.tag(nx, cy, tr(p.tag.words()), p.tag == Tag::Broken); }
         self.cv.unclip(old);
         if cols[3].1 > 0 { self.cv.text(F::Body, row(cols[3]), t.muted, &p.maker); }
         if p.bytes > 0 { self.cv.text_r(F::Num, R::new(cols[4].0, r.y + self.p(1.0), cols[4].1, rh), t.ink, &size(p.bytes)); }
         if cols[5].1 > 0 { self.cv.text(F::Body, row(cols[5]), t.muted, &day_short(p.day)); }
-        if cols[6].1 > 0 { self.cv.text(F::Body, row(cols[6]), t.muted, &p.used); }
+        if cols[6].1 > 0 { self.cv.text(F::Body, row(cols[6]), t.muted, &said(&p.used)); }
     }
     fn program_pane(&mut self, pane: R) {
         let t = self.t();
@@ -1730,54 +1753,58 @@ impl App {
         let (x, w) = (pane.x + self.p(20.0), pane.w - self.p(40.0));
         let mut y = pane.y + self.p(20.0);
         let gap = self.p(14.0);
-        let by = pane.bottom() - self.p(20.0 + 36.0);
+        // Both buttons beside each other, or one above the other where they're too long for that.
+        let first_w = self.button_w(false, true, true, tr("Uninstall||button")) + self.p(9.0);
+        let two = Self::tickable(&p) && !self.busy() && !p.folder.is_empty() && first_w + self.button_w(false, false, false, tr("Open folder")) > w;
+        let by = pane.bottom() - self.p(20.0 + 36.0 + if two { 44.0 } else { 0.0 });
         let above = self.cv.clip(R::new(pane.x, pane.y, pane.w, by - gap - pane.y));
         y -= self.detail_start(Act::Pick(self.sel));
         self.letter(x, y, true, p.color, &p.name);
         let tx = x + self.p(48.0 + 13.0);
         self.cv.text(F::H2, R::new(tx, y + self.p(2.0), w - self.p(61.0), self.p(23.0)), t.ink, &p.name);
-        self.cv.text(F::Body, R::new(tx, y + self.p(25.0), w - self.p(61.0), self.p(20.0)), t.muted, &match (p.maker.is_empty(), p.version.is_empty()) { (false, false) => format!("{}, version {}", p.maker, p.version), (true, false) => format!("Version {}", p.version), _ => p.maker.clone() });
+        self.cv.text(F::Body, R::new(tx, y + self.p(25.0), w - self.p(61.0), self.p(20.0)), t.muted, &match (p.maker.is_empty(), p.version.is_empty()) { (false, false) => fill("{maker}, version {version}", &[("maker", &p.maker), ("version", &p.version)]), (true, false) => fill("Version {version}", &[("version", &p.version)]), _ => p.maker.clone() });
         y += self.p(48.0) + gap;
         let k = kinds(t);
         let (icon, c, say) = match p.tag {
             Tag::None if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| matches!(p.from, shimatsu_list::From::Managed(shimatsu_list::packages::Manager::Chocolatey, _))) =>
-                (ic::CHECK, t.ok, "A Chocolatey package, so Chocolatey removes it. Windows asks for administrator rights first. What it needs stays.".to_string()),
+                (ic::CHECK, t.ok, tr("A Chocolatey package, so Chocolatey removes it. Windows asks for administrator rights first. What it needs stays.").to_string()),
             Tag::None if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| matches!(p.from, shimatsu_list::From::Managed(..))) =>
-                (ic::CHECK, t.ok, "A Scoop package, so Scoop removes it, for your account. What Scoop keeps of your data stays, unticked.".to_string()),
-            Tag::Shared => (ic::LOCK, t.muted, "Other programs need it, so it can't be ticked.".to_string()),
-            Tag::Broken if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| p.guarded) => (ic::WARN, t.warn, "Its own uninstaller is missing. It protects this PC, so only its maker's removal tool should remove it.".to_string()),
-            Tag::Broken => (ic::WARN, t.warn, "Its own uninstaller is missing. Shimatsu can remove it by force, backed up first.".to_string()),
-            Tag::Store => (ic::CHECK, t.ok, "From the Microsoft Store. Windows removes it, for your account only.".to_string()),
-            Tag::Steam => (ic::CHECK, t.ok, "Installed through Steam, so Steam removes it.".to_string()),
-            Tag::None if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| p.guarded) => (ic::LOCK, t.ok, "It protects this PC. Shimatsu never touches it: only its own uninstaller opens, and Windows asks you first.".to_string()),
-            Tag::None if p.watched => (ic::EYE, t.ok, format!("Shimatsu watched its setup on {}, so it knows all {} things it made.", day_long(p.day).rsplit_once(' ').map_or(String::new(), |(a, _)| a.to_string()), if p.name == "Lantern Paint" { 412 } else { 60 + p.name.len() * 13 })),
-            Tag::None => (ic::EYE, t.muted, "Shimatsu didn't watch its setup. After its uninstaller, it looks for what stayed.".to_string()),
+                (ic::CHECK, t.ok, tr("A Scoop package, so Scoop removes it, for your account. What Scoop keeps of your data stays, unticked.").to_string()),
+            Tag::Shared => (ic::LOCK, t.muted, tr("Other programs need it, so it can't be ticked.").to_string()),
+            Tag::Broken if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| p.guarded) => (ic::WARN, t.warn, tr("Its own uninstaller is missing. It protects this PC, so only its maker's removal tool should remove it.").to_string()),
+            Tag::Broken => (ic::WARN, t.warn, tr("Its own uninstaller is missing. Shimatsu can remove it by force, backed up first.").to_string()),
+            Tag::Store => (ic::CHECK, t.ok, tr("From the Microsoft Store. Windows removes it, for your account only.").to_string()),
+            Tag::Steam => (ic::CHECK, t.ok, tr("Installed through Steam, so Steam removes it.").to_string()),
+            Tag::None if p.real.and_then(|i| self.real.get(i)).is_some_and(|p| p.guarded) => (ic::LOCK, t.ok, tr("It protects this PC. Shimatsu never touches it: only its own uninstaller opens, and Windows asks you first.").to_string()),
+            Tag::None if p.watched => (ic::EYE, t.ok, count("Shimatsu watched its setup on {day}, so it knows all {n} things it made.", if p.name == "Lantern Paint" { 412 } else { 60 + p.name.len() as u64 * 13 }, &[("day", &day_long(p.day))])),
+            Tag::None => (ic::EYE, t.muted, tr("Shimatsu didn't watch its setup. After its uninstaller, it looks for what stayed.").to_string()),
         };
         y += self.note(x, y, w, icon, c, &say, F::Body) + gap;
         self.sep(x, y, w);
         y += gap;
         let lh = self.p(20.0);
+        // The names of the lines take as much room as the longest needs.
+        let dt_w = [tr("Size"), tr("Installed||column: the day"), tr("Last used||column: when"), tr("For||for whom a program is installed"), tr("Folder")].iter().map(|s| self.cv.width(F::Body, s)).max().unwrap_or(0).clamp(self.p(96.0), self.p(150.0)) + self.p(10.0);
         if !p.measured {
             // Only its size is known before it goes; what else it has is found when it goes.
             let dl = |a: &mut App, y: &mut i32, dt: &str, dd: &str, mono: bool| {
-                a.cv.text(F::Body, R::new(x, *y, a.p(96.0), lh), t.muted, dt);
-                let used = a.para(x + a.p(106.0), *y, w - a.p(106.0), dd, if mono { F::Code } else { F::Body }, t.ink, 1.45);
+                a.cv.text(F::Body, R::new(x, *y, dt_w - a.p(6.0), lh), t.muted, dt);
+                let used = a.para(x + dt_w, *y, w - dt_w, dd, if mono { F::Code } else { F::Body }, t.ink, 1.45);
                 *y += used.max(lh) + a.p(6.0);
             };
-            dl(self, &mut y, "Size", &if p.bytes > 0 { size(p.bytes) } else { "Not known".into() }, false);
-            dl(self, &mut y, "Installed", &day_long(p.day), false);
-            dl(self, &mut y, "Last used", &p.used, false);
-            dl(self, &mut y, "For", if p.only_me { "You" } else { "Everyone on this PC" }, false);
-            if !p.folder.is_empty() { dl(self, &mut y, "Folder", &p.folder, true); }
+            dl(self, &mut y, tr("Size"), &if p.bytes > 0 { size(p.bytes) } else { tr("Not known").into() }, false);
+            dl(self, &mut y, tr("Installed||column: the day"), &day_long(p.day), false);
+            dl(self, &mut y, tr("Last used||column: when"), &said(&p.used), false);
+            dl(self, &mut y, tr("For||for whom a program is installed"), if p.only_me { tr("You||for whom a program is installed") } else { tr("Everyone on this PC") }, false);
+            if !p.folder.is_empty() { dl(self, &mut y, tr("Folder"), &p.folder, true); }
             self.cv.unclip(above);
             self.detail_end(pane, y, by - gap);
             let mut bx = x;
-            if Self::tickable(&p) && !self.busy() { bx += self.button(x, by, false, true, Some(ic::BROOM), "Uninstall", Act::UninstallOne) + self.p(9.0); }
-            if !p.folder.is_empty() { self.button(bx, by, false, false, None, "Open folder", Act::Open(0)); }
+            if Self::tickable(&p) && !self.busy() { bx += self.button(x, by, false, true, Some(ic::BROOM), tr("Uninstall||button"), Act::UninstallOne) + self.p(9.0); }
+            if !p.folder.is_empty() { let (bx, by) = if two { (x, by + self.p(44.0)) } else { (bx, by) }; self.button(bx, by, false, false, None, tr("Open folder"), Act::Open(0)); }
             return;
         }
-        let bw = self.cv.text(F::Bold, R::new(x, y, w, lh), t.ink, "What it uses");
-        self.cv.text(F::Body, R::new(x + bw, y, w, lh), t.ink, &format!(", {}", size(p.bytes)));
+        self.cv.text(F::Bold, R::new(x, y, w, lh), t.ink, &fill("What it uses, {size}", &[("size", &size(p.bytes))]));
         y += lh + gap;
         // The bar: each kind at least a sliver, so none disappears.
         let bh = self.p(13.0);
@@ -1796,37 +1823,39 @@ impl App {
         self.cv.unclip(old);
         self.corners(R::new(x, y, w, bh), self.p(4.0), t.bg);
         y += bh + gap;
-        let rows: Vec<(usize, String)> = (0..4).map(|i| (i, mb(p.uses[i]))).chain(std::iter::once((4, if p.background == 0 { "None".into() } else if p.background == 1 { "1 thing".into() } else { format!("{} things", p.background) }))).collect();
+        let rows: Vec<(usize, String)> = (0..4).map(|i| (i, mb(p.uses[i]))).chain(std::iter::once((4, if p.background == 0 { tr("None||no bytes, no things").into() } else { count("{n} things", p.background as u64, &[]) }))).collect();
         for (i, v) in rows {
             let s = self.p(11.0);
             self.cv.round(R::new(x, y + (lh - s) / 2, s, s), self.p(3.0), k[i]);
-            self.cv.text(F::Body, R::new(x + s + self.p(9.0), y, w - self.p(100.0), lh), t.ink, KINDS[i]);
+            self.cv.text(F::Body, R::new(x + s + self.p(9.0), y, w - self.p(100.0), lh), t.ink, tr(KINDS[i]));
             self.cv.text_r(F::Num, R::new(x, y, w, lh), t.ink, &v);
             y += lh + self.p(5.0);
         }
         y += gap - self.p(5.0);
         if let Some((n, b)) = p.yours {
-            y += self.note(x, y, w, ic::FOLDER, k[6], &format!("Your {n} pictures in Documents ({}) aren't counted, and stay.", size(b)), F::Body) + gap;
+            y += self.note(x, y, w, ic::FOLDER, k[6], &count("Your {n} pictures in Documents ({size}) aren't counted, and stay.", n as u64, &[("size", &size(b))]), F::Body) + gap;
         }
         self.sep(x, y, w);
         y += gap;
         let dl = |a: &mut App, y: &mut i32, dt: &str, dd: &str, mono: bool| {
-            a.cv.text(F::Body, R::new(x, *y, a.p(96.0), lh), t.muted, dt);
-            let ddw = w - a.p(106.0);
-            let used = a.para(x + a.p(106.0), *y, ddw, dd, if mono { F::Code } else { F::Body }, t.ink, 1.45);
+            a.cv.text(F::Body, R::new(x, *y, dt_w - a.p(6.0), lh), t.muted, dt);
+            let ddw = w - dt_w;
+            let used = a.para(x + dt_w, *y, ddw, dd, if mono { F::Code } else { F::Body }, t.ink, 1.45);
             *y += used.max(lh) + a.p(6.0);
         };
-        dl(self, &mut y, "Installed", &day_long(p.day), false);
-        dl(self, &mut y, "For", if p.tag == Tag::Store { "You" } else { "Everyone on this PC" }, false);
-        dl(self, &mut y, "Folder", &p.folder, true);
+        dl(self, &mut y, tr("Installed||column: the day"), &day_long(p.day), false);
+        dl(self, &mut y, tr("For||for whom a program is installed"), if p.tag == Tag::Store { tr("You||for whom a program is installed") } else { tr("Everyone on this PC") }, false);
+        dl(self, &mut y, tr("Folder"), &p.folder, true);
         self.cv.unclip(above);
         self.detail_end(pane, y, by - gap);
         {
             let mut bx = x;
             let one = Self::tickable(&p) && !self.busy();
-            if one { bx += self.button(bx, by, false, true, Some(ic::BROOM), "Uninstall", Act::UninstallOne) + self.p(9.0); }
-            bx += self.button(bx, by, false, false, None, "Open folder", if self.is_live() { Act::Open(0) } else { Act::Nothing }) + self.p(9.0);
-            self.button(bx, by, false, false, None, "More", Act::Nothing);
+            let y2 = if two { by + self.p(44.0) } else { by };
+            if one { bx += self.button(bx, by, false, true, Some(ic::BROOM), tr("Uninstall||button"), Act::UninstallOne) + self.p(9.0); }
+            if two { bx = x; }
+            bx += self.button(bx, y2, false, false, None, tr("Open folder"), if self.is_live() { Act::Open(0) } else { Act::Nothing }) + self.p(9.0);
+            self.button(bx, y2, false, false, None, tr("More"), Act::Nothing);
         }
     }
     /// Paints the outside of rounded corners with `c`, for shapes made of straight pieces.
@@ -1908,15 +1937,15 @@ impl App {
         let ticked: Vec<&demo::Item> = self.groups.iter().flat_map(|g| &g.items).filter(|i| i.ticked).collect();
         let (n, bytes) = (ticked.len(), ticked.iter().map(|i| i.bytes).sum::<u64>());
         if let Some((done, b)) = self.cleaned {
-            let y = self.big_head(list, 0xc43d57, "Lantern Paint", if done > 0 { "Cleaned up." } else { "Nothing removed." }, if done > 0 { "It's all in the box for 30 days. History has the way back." } else { "Everything stayed where it was." });
-            if done > 0 { self.para(list.x + self.p(PAD), y + self.p(10.0), list.w - self.p(PAD * 2.0), &format!("{done} things, {}. In demo mode nothing really moved.", size(b)), F::Body, t.muted, 1.45); }
+            let y = self.big_head(list, 0xc43d57, "Lantern Paint", if done > 0 { tr("Cleaned up.") } else { tr("Nothing removed.") }, if done > 0 { tr("It's all in the box for 30 days. History has the way back.") } else { tr("Everything stayed where it was.") });
+            if done > 0 { self.para(list.x + self.p(PAD), y + self.p(10.0), list.w - self.p(PAD * 2.0), &count("{n} things, {size}. In demo mode nothing really moved.", done as u64, &[("size", &size(b))]), F::Body, t.muted, 1.45); }
             if !self.groups.is_empty() {
                 let left: usize = self.groups.iter().map(|g| g.items.len()).sum();
-                self.para(list.x + self.p(PAD), y + self.p(40.0), list.w - self.p(PAD * 2.0), &format!("{left} things you didn't tick stay where they are."), F::Body, t.ink, 1.45);
+                self.para(list.x + self.p(PAD), y + self.p(40.0), list.w - self.p(PAD * 2.0), &count("{n} things you didn't tick stay where they are.", left as u64, &[]), F::Body, t.ink, 1.45);
             }
             return;
         }
-        let y0 = self.big_head(list, 0xc43d57, "Lantern Paint", "Lantern Paint is gone. This stayed behind.", &format!("{total} things its own uninstaller left. Ticked is what surely belonged to it."));
+        let y0 = self.big_head(list, 0xc43d57, "Lantern Paint", &fill("{name} is gone. This stayed behind.", &[("name", &"Lantern Paint")]), &count("{n} things its own uninstaller left. Ticked is what surely belonged to it.", total as u64, &[]));
         self.group_list(list, pane, y0, n, total, bytes);
     }
     /// The groups and their rows from `y0` down, the footer, and the pane.
@@ -1942,9 +1971,9 @@ impl App {
             self.tick(gcols[0].0, cy - s / 2, if all { 1 } else if some { 2 } else { 0 });
             self.hit(R::new(gcols[0].0 - self.p(8.0), y, s + self.p(16.0), gh), Act::GroupTick(g));
             self.dot(gcols[1].0, cy, grp.kind, 12.0);
-            self.cv.text(F::Bold, R::new(gcols[2].0, y, gcols[2].1, gh), t.ink, KINDS[grp.kind]);
+            self.cv.text(F::Bold, R::new(gcols[2].0, y, gcols[2].1, gh), t.ink, tr(KINDS[grp.kind]));
             let n_ticked = grp.items.iter().filter(|i| i.ticked).count();
-            let words = if grp.kind == 1 || self.is_live() { format!("{} {}, {} ticked", grp.items.len(), if grp.items.len() == 1 { "thing" } else { "things" }, n_ticked) } else { grp.words.to_string() };
+            let words = if grp.kind == 1 || self.is_live() { count("{n} things, {ticked} ticked", grp.items.len() as u64, &[("ticked", &n_ticked)]) } else { grp.words.to_string() };
             self.cv.text(F::Body, R::new(gcols[3].0, y, gcols[3].1, gh), t.muted, &words);
             let b: u64 = grp.items.iter().map(|i| i.bytes).fold(0, u64::saturating_add);
             if b > 0 { self.cv.text_r(F::Num, R::new(gcols[4].0, y + self.p(1.0), gcols[4].1, gh), t.ink, &size(b)); }
@@ -1965,9 +1994,10 @@ impl App {
                     }
                     let nm = self.cv.short(F::Body, &it.name, icols[1].1);
                     self.cv.text(F::Body, R::new(icols[1].0, y, icols[1].1, ih), t.ink, &nm);
-                    let place = self.cv.short(F::Body, &it.place, icols[2].1);
+                    let whole = place_of(&it.place);
+                    let place = self.cv.short(F::Body, &whole, icols[2].1);
                     self.cv.text(F::Body, R::new(icols[2].0, y, icols[2].1, ih), t.muted, &place);
-                    if place != it.place || nm != it.name { self.tip(r, &it.place); }
+                    if place != whole || nm != it.name { self.tip(r, &whole); }
                     if it.bytes > 0 { self.cv.text_r(F::Num, R::new(icols[3].0, y + self.p(1.0), icols[3].1, ih), t.ink, &size(it.bytes)); }
                     y += ih;
                 }
@@ -1977,13 +2007,13 @@ impl App {
         self.cv.unclip(old);
         let f = self.foot(list);
         let by = f.y + (f.h - self.p(36.0)) / 2;
-        let label = format!("Clean up {n}");
+        let label = fill("Clean up {n}||button: that many things", &[("n", &n)]);
         if let Some(Stage::Finding(what)) = self.stage.clone() {
-            self.foot_text(f, f.right(), &what, "…", "");
+            self.foot_text(f, f.right(), &format!("<b>{}</b>…", said(&what)), "");
         } else {
-            let list: Vec<(bool, Option<&'static str>, &str, Act)> = if n > 0 { vec![(false, None, "Keep everything", Act::KeepAll), (true, Some(ic::BROOM), &label, Act::CleanUp)] } else { vec![(false, None, "Keep everything", Act::KeepAll)] };
+            let list: Vec<(bool, Option<&'static str>, &str, Act)> = if n > 0 { vec![(false, None, tr("Keep everything"), Act::KeepAll), (true, Some(ic::BROOM), &label, Act::CleanUp)] } else { vec![(false, None, tr("Keep everything"), Act::KeepAll)] };
             let left = self.buttons_right(f.right() - self.p(PAD), by, &list);
-            self.foot_text(f, left, &format!("{n} of {total} ticked"), &format!(", {}", size(bytes)), &format!("Goes into the box for {} days. You can undo it.", self.prefs.days()));
+            self.foot_text(f, left, &fill("<b>{n} of {total} ticked</b>, {size}", &[("n", &n), ("total", &total), ("size", &size(bytes))]), &count("Goes into the box for {n} days. You can undo it.", self.prefs.days(), &[]));
         }
         self.leftover_pane(pane);
     }
@@ -1994,64 +2024,67 @@ impl App {
         let total: usize = self.groups.iter().map(|g| g.items.len()).sum();
         let (n, bytes) = self.groups.iter().flat_map(|g| &g.items).filter(|i| i.ticked).fold((0, 0), |(n, b), i| (n + 1, b + i.bytes));
         let gone: Vec<&live::Done> = done.iter().filter(|d| matches!(d.outcome, Outcome::Gone | Outcome::Forced)).collect();
-        let (name, color) = match done.first() { Some(d) if done.len() == 1 => (d.program.name.clone(), color_of(&d.program.name)), Some(_) => (format!("{} programs", done.len()), color_of("several")), None => ("Leftovers".into(), t.accent) };
-        let name = if done.len() > 1 && done.iter().any(|d| matches!(d.outcome, Outcome::Old(_))) { "Old leftovers".to_string() } else { name };
+        let (name, color) = match done.first() { Some(d) if done.len() == 1 => (d.program.name.clone(), color_of(&d.program.name)), Some(_) => (count("{n} programs", done.len() as u64, &[]), color_of("several")), None => (tr("Leftovers").into(), t.accent) };
+        let name = if done.len() > 1 && done.iter().any(|d| matches!(d.outcome, Outcome::Old(_))) { tr("Old leftovers").to_string() } else { name };
         let full = self.cleaned.is_some() || (self.groups.is_empty());
         let (list, pane) = if full { (main, main) } else { self.pane(main) };
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         if done.is_empty() {
             if let Some(Stage::Finding(what)) = self.stage.clone() {
-                self.big_head(list, color, "始", &format!("{what}."), "It may take half a minute. Shimatsu only looks, nothing is removed.");
+                self.big_head(list, color, "始", &(said(&what) + tr(".||the end of a sentence")), tr("It may take half a minute. Shimatsu only looks, nothing is removed."));
                 let f = self.foot(list);
                 let by = f.y + (f.h - self.p(36.0)) / 2;
-                let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, if self.stopping { "Stopping" } else { "Stop" }, Act::Stop)]);
-                self.foot_text(f, left, "Nothing is ticked for you", "", "There's less proof for things from long ago, so you decide.");
+                let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, if self.stopping { tr("Stopping") } else { tr("Stop") }, Act::Stop)]);
+                self.foot_text(f, left, tr("<b>Nothing is ticked for you</b>"), tr("There's less proof for things from long ago, so you decide."));
                 return;
             }
-            let y = self.big_head(list, color, "始", "Nothing to clean up yet.", "Remove a program and what it leaves behind shows here.");
+            let y = self.big_head(list, color, "始", tr("Nothing to clean up yet."), tr("Remove a program and what it leaves behind shows here."));
             self.offer_old(x0, y, w);
             return;
         }
         let old = done.iter().any(|d| matches!(d.outcome, Outcome::Old(_)));
         let forced = done.iter().any(|d| matches!(d.outcome, Outcome::Forced));
-        let (title, line) = if let Some((k, b)) = self.cleaned {
-            if k > 0 { ("Cleaned up.".to_string(), format!("{k} {}, {}, {} in the box for {} days. History has the way back.", if k == 1 { "thing" } else { "things" }, size(b), if k == 1 { "is" } else { "are" }, self.prefs.days())) }
-            else if !self.busy.is_empty() { ("Not yet.".into(), "A program has it open. Once it's closed, it can go.".into()) }
-            else { ("Nothing removed.".into(), "Everything stayed where it was.".into()) }
+        let one = gone.first().map(|d| d.program.name.clone()).unwrap_or_default();
+        let (title, line): (String, String) = if let Some((k, b)) = self.cleaned {
+            if k > 0 { (tr("Cleaned up.").into(), count("{n} things, {size}, are in the box for {days} days. History has the way back.", k as u64, &[("size", &size(b)), ("days", &self.prefs.days())])) }
+            else if !self.busy.is_empty() { (tr("Not yet.").into(), tr("A program has it open. Once it's closed, it can go.").into()) }
+            else { (tr("Nothing removed.").into(), tr("Everything stayed where it was.").into()) }
         } else if old {
-            if total == 0 { ("No old leftovers.".into(), "Nothing here names a program that's gone.".into()) }
-            else { ("Old leftovers".into(), format!("{total} {}. Nothing is ticked, because there's less proof.", if total == 1 { "thing, from a program that seems to be gone" } else { "things, from programs that seem to be gone" })) }
+            if total == 0 { (tr("No old leftovers.").into(), tr("Nothing here names a program that's gone.").into()) }
+            else { (tr("Old leftovers").into(), count("{n} things, from programs that seem to be gone. Nothing is ticked, because there's less proof.", total as u64, &[])) }
         } else if gone.is_empty() {
-            (if done.len() == 1 { format!("{name} is still installed.") } else { "None of them was removed.".into() }, "Nothing was cleaned up.".into())
+            (if done.len() == 1 { fill("{name} is still installed.", &[("name", &name)]) } else { tr("None of them was removed.").into() }, tr("Nothing was cleaned up.").into())
         } else if total == 0 {
-            (if gone.len() == 1 { format!("{} is gone, and left nothing behind.", gone[0].program.name) } else { format!("{} programs are gone, and left nothing behind.", gone.len()) }, "Shimatsu looked in every place programs keep things.".into())
+            (if gone.len() == 1 { fill("{name} is gone, and left nothing behind.", &[("name", &one)]) } else { count("{n} programs are gone, and left nothing behind.", gone.len() as u64, &[]) }, tr("Shimatsu looked in every place programs keep things.").into())
         } else if forced && done.len() == 1 {
-            (format!("This is all of {name}."), if done.first().is_some_and(|d| d.program.keys.is_empty()) { "Windows doesn't list it, so what its setup made goes through Shimatsu, into the box." } else { "Its uninstaller is missing, so everything of it goes through Shimatsu, into the box." }.into())
+            (fill("This is all of {name}.", &[("name", &name)]), if done.first().is_some_and(|d| d.program.keys.is_empty()) { tr("Windows doesn't list it, so what its setup made goes through Shimatsu, into the box.") } else { tr("Its uninstaller is missing, so everything of it goes through Shimatsu, into the box.") }.into())
+        } else if gone.len() == 1 {
+            (fill("{name} is gone. This stayed behind.", &[("name", &one)]), count("{n} things its own uninstaller left. Ticked is what surely belonged to it.", total as u64, &[]))
         } else {
-            (if gone.len() == 1 { format!("{} is gone. This stayed behind.", gone[0].program.name) } else { format!("{} programs are gone. This stayed behind.", gone.len()) }, format!("{total} things their uninstallers left. Ticked is what surely belonged to them.").replace("their uninstallers", if gone.len() == 1 { "its own uninstaller" } else { "their uninstallers" }).replace("belonged to them", if gone.len() == 1 { "belonged to it" } else { "belonged to them" }))
+            (count("{n} programs are gone. This stayed behind.", gone.len() as u64, &[]), count("{n} things their uninstallers left. Ticked is what surely belonged to them.", total as u64, &[]))
         };
         let mut y = self.big_head(list, color, &name, &title, &line);
         // How each went, when something didn't go as asked.
         for d in &done {
-            let say = match &d.outcome { Outcome::Still(w) | Outcome::Not(w) => Some(format!("{}: {w}", d.program.name)), _ => None };
+            let say = match &d.outcome { Outcome::Still(w) | Outcome::Not(w) => Some(fill("{name}: {why}", &[("name", &d.program.name), ("why", &said(w))])), _ => None };
             if let Some(s) = say { y += self.note(x0, y, w, ic::WARN, t.warn, &s, F::Body) + self.p(8.0); }
         }
-        if let Some(nt) = self.notice.clone() { y += self.note(x0, y, w, ic::CHECK, t.ok, &nt, F::Body) + self.p(8.0); }
+        if let Some(nt) = self.notice.clone() { y += self.note(x0, y, w, ic::CHECK, t.ok, &said(&nt), F::Body) + self.p(8.0); }
         if self.cleaned.is_some() {
             y += self.p(6.0);
             if !self.stays.is_empty() {
-                y += self.para(x0, y, w, &if self.stays.len() == 1 { "1 thing stayed where it was:".to_string() } else { format!("{} things stayed where they were:", self.stays.len()) }, F::Bold, t.ink, 1.45) + self.p(6.0);
-                for (what, why) in self.stays.clone().iter().take(12) { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("{what}. {why}"), F::Small) + self.p(4.0); }
+                y += self.para(x0, y, w, &count("{n} things stayed where they were:", self.stays.len() as u64, &[]), F::Bold, t.ink, 1.45) + self.p(6.0);
+                for (what, why) in self.stays.clone().iter().take(12) { y += self.note(x0, y, w, ic::DASH, t.muted, &fill("{what}. {why}||a file or key, and why it stayed", &[("what", &said(what)), ("why", &said(why))]), F::Small) + self.p(4.0); }
             }
             if !self.busy.is_empty() && self.stage.is_none() {
                 // Asked the way Windows asks before an update. A program with unsaved work may ask you first.
-                let names = self.busy.join(" and ");
+                let names = names_of(&self.busy);
                 y += self.p(10.0);
-                self.button(x0, y, false, true, None, &format!("Close {names} and try again"), Act::CloseRetry);
+                self.button(x0, y, false, true, None, &fill("Close {names} and try again", &[("names", &names)]), Act::CloseRetry);
                 y += self.p(50.0);
-                y += self.para(x0, y, w, "It's asked to close, as when Windows updates. If it has unsaved work, it may ask you first.", F::Small, t.muted, 1.45);
+                y += self.para(x0, y, w, tr("It's asked to close, as when Windows updates. If it has unsaved work, it may ask you first."), F::Small, t.muted, 1.45);
             }
-            if !self.groups.is_empty() { y += self.para(x0, y + self.p(6.0), w, &format!("{total} things you didn't tick stay where they are."), F::Body, t.ink, 1.45) + self.p(14.0); }
+            if !self.groups.is_empty() { y += self.para(x0, y + self.p(6.0), w, &count("{n} things you didn't tick stay where they are.", total as u64, &[]), F::Body, t.ink, 1.45) + self.p(14.0); }
             if !old && self.busy.is_empty() { self.offer_old(x0, y, w); }
             return;
         }
@@ -2062,8 +2095,8 @@ impl App {
         if self.busy() { return; }
         let t = self.t();
         let y = y + self.p(14.0);
-        self.button(x, y, false, false, Some(ic::SEARCH), "Look for old leftovers", Act::FindOld);
-        self.para(x, y + self.p(48.0), w.min(self.p(620.0)), "Things from programs that went long ago, before you had Shimatsu. It may take half a minute, and nothing is ticked for you.", F::Small, t.muted, 1.45);
+        self.button(x, y, false, false, Some(ic::SEARCH), tr("Look for old leftovers"), Act::FindOld);
+        self.para(x, y + self.p(48.0), w.min(self.p(620.0)), tr("Things from programs that went long ago, before you had Shimatsu. It may take half a minute, and nothing is ticked for you."), F::Small, t.muted, 1.45);
     }
     fn leftover_pane(&mut self, pane: R) {
         let t = self.t();
@@ -2078,15 +2111,15 @@ impl App {
         let above = self.cv.clip(R::new(pane.x, pane.y, pane.w, by - gap - pane.y));
         y -= self.detail_start(Act::Item(g, i));
         self.dot(x, y + lh / 2, grp.kind, 12.0);
-        self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, KINDS[grp.kind]);
+        self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, tr(KINDS[grp.kind]));
         y += lh + gap;
         y += self.where_is(x, y, w, &it, 1);
-        y += self.para(x, y, w, &it.says, F::Say, t.ink, 1.5) + gap;
-        if self.done.len() > 1 { if let Some(d) = it.real.and_then(|(r, _)| self.done.get(r)).filter(|d| !matches!(d.outcome, Outcome::Old(true))) { let s = if matches!(d.outcome, Outcome::Old(_)) { format!("From {}, it seems.", d.program.name) } else { format!("Left by {}.", d.program.name) }; y += self.para(x, y, w, &s, F::Body, t.muted, 1.45) + gap; } }
+        y += self.para(x, y, w, &said(&it.says), F::Say, t.ink, 1.5) + gap;
+        if self.done.len() > 1 { if let Some(d) = it.real.and_then(|(r, _)| self.done.get(r)).filter(|d| !matches!(d.outcome, Outcome::Old(true))) { let s = if matches!(d.outcome, Outcome::Old(_)) { fill("From {name}, it seems.||a leftover", &[("name", &d.program.name)]) } else { fill("Left by {name}.||a leftover", &[("name", &d.program.name)]) }; y += self.para(x, y, w, &s, F::Body, t.muted, 1.45) + gap; } }
         self.sep(x, y, w);
         y += gap;
         if !it.how.is_empty() {
-            self.cv.text(F::Bold, R::new(x, y, w, lh), t.ink, "How Shimatsu knows");
+            self.cv.text(F::Bold, R::new(x, y, w, lh), t.ink, tr("How Shimatsu knows"));
             y += lh + gap;
             let good = it.ticked || it.warn.contains("Documents");
             for h in &it.how { y += self.note(x, y, w, if good { ic::CHECK } else { ic::DASH }, if good { t.ok } else { t.muted }, h, F::Body) + gap; }
@@ -2102,30 +2135,33 @@ impl App {
             }
             y += gap - self.p(6.0);
         }
-        if !it.warn.is_empty() && !it.ticked { y += self.note(x, y, w, ic::WARN, t.warn, &it.warn, F::Body); }
+        if !it.warn.is_empty() && !it.ticked { y += self.note(x, y, w, ic::WARN, t.warn, &said(&it.warn), F::Body); }
         self.cv.unclip(above);
         self.detail_end(pane, y, by - gap);
         if it.locked { return; }
-        self.button(x, by, false, true, Some(ic::CHECK), if it.ticked { "Untick it" } else { "Tick it" }, Act::ItemTick(g, i));
+        self.button(x, by, false, true, Some(ic::CHECK), if it.ticked { tr("Untick it") } else { tr("Tick it") }, Act::ItemTick(g, i));
     }
     /// Where a thing is, in full, and the buttons to go there or copy it. Returns the height used.
     fn where_is(&mut self, x: i32, y: i32, w: i32, it: &Item, which: u8) -> i32 {
         let t = self.t();
         let (y0, gap) = (y, self.p(14.0));
         let mut y = y;
-        let place = self.cv.wrap(F::H2, &it.place, w, 4);
+        let place = self.cv.wrap(F::H2, &place_of(&it.place), w, 4);
         for l in &place { self.cv.text(F::H2, R::new(x, y, w, self.p(23.0)), t.ink, l); y += self.p(23.0); }
         y += self.p(10.0);
         let live = self.is_live();
         let mut bx = x;
         if it.folder {
-            let label = if std::path::Path::new(&it.place).is_dir() { "Open folder" } else { "Show in Explorer" };
+            let label = if std::path::Path::new(&it.place).is_dir() { tr("Open folder") } else { tr("Show in Explorer") };
             bx += self.button(bx, y, true, false, None, label, if live { Act::Open(which) } else { Act::Nothing }) + self.p(8.0);
         } else if live && regkey(&it.place).is_some() {
-            bx += self.button(bx, y, true, false, None, "Open in Registry Editor", Act::Regedit(which)) + self.p(8.0);
+            bx += self.button(bx, y, true, false, None, tr("Open in Registry Editor"), Act::Regedit(which)) + self.p(8.0);
         }
         let copied = self.copied.is_some_and(|c| c.0 == which && c.1.elapsed().as_secs_f32() < 1.5);
-        self.button(bx, y, true, false, if copied { Some(ic::CHECK) } else { None }, if copied { "Copied" } else { "Copy where it is" }, if live { Act::Copy(which) } else { Act::Nothing });
+        let label = if copied { tr("Copied") } else { tr("Copy where it is") };
+        // Too long for beside the other one: below it.
+        if bx > x && bx + self.button_w(true, false, copied, label) > x + w { bx = x; y += self.p(38.0); }
+        self.button(bx, y, true, false, if copied { Some(ic::CHECK) } else { None }, label, if live { Act::Copy(which) } else { Act::Nothing });
         y += self.p(30.0) + gap;
         y - y0
     }
@@ -2145,12 +2181,12 @@ impl App {
         let list = main;
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         // With automatic watching there can be many lists, so this page scrolls.
-        let line = self.notice.clone().or_else(|| self.opening.as_ref().map(|_| "Looking at what of it is still there…".into()));
+        let line = self.notice.as_deref().map(said).or_else(|| self.opening.as_ref().map(|_| tr("Looking at what of it is still there…").into()));
         let body = if line.is_some() { R::new(list.x, list.y, list.w, list.h - self.p(FOOT)) } else { list };
         let old = self.cv.clip(body);
         let (mut y, first) = (list.y + self.p(17.0) - self.p(self.scroll), self.hits.len());
-        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "Watch an installation");
-        self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, "Shimatsu notes what a setup puts where, so less stays behind when you remove the program later.");
+        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("Watch an installation"));
+        self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, tr("Shimatsu notes what a setup puts where, so less stays behind when you remove the program later."));
         y += self.p(48.0 + 20.0);
         let bw = w.min(self.p(720.0));
         let boxh = self.p(178.0);
@@ -2158,21 +2194,21 @@ impl App {
         self.cv.boxed(r, self.p(10.0), t.raised, t.line);
         let (ix, iw) = (x0 + self.p(24.0), bw - self.p(48.0));
         let mut iy = y + self.p(22.0);
-        self.cv.text(F::H2, R::new(ix, iy, iw, self.p(23.0)), t.ink, "Pick a setup, or drop it here");
+        self.cv.text(F::H2, R::new(ix, iy, iw, self.p(23.0)), t.ink, tr("Pick a setup, or drop it here"));
         iy += self.p(23.0 + 8.0);
-        iy += self.para(ix, iy, iw, "Install it as you always do. Shimatsu waits until it's done, then shows what it did.", F::Body, t.muted, 1.45);
+        iy += self.para(ix, iy, iw, tr("Install it as you always do. Shimatsu waits until it's done, then shows what it did."), F::Body, t.muted, 1.45);
         iy += self.p(14.0);
-        self.button(ix, iy, false, true, Some(ic::EYE), "Pick a setup", Act::PickSetup);
+        self.button(ix, iy, false, true, Some(ic::EYE), tr("Pick a setup"), Act::PickSetup);
         y += boxh + self.p(14.0);
-        y += self.para(x0, y, bw, "Windows asks once whether Shimatsu may use Windows' own reporting. Then it knows which program wrote what. Without it, Shimatsu compares before and after, and is less sure.", F::Small, t.muted, 1.45);
+        y += self.para(x0, y, bw, tr("Windows asks once whether Shimatsu may use Windows' own reporting. Then it knows which program wrote what. Without it, Shimatsu compares before and after, and is less sure."), F::Small, t.muted, 1.45);
         if self.always.can || self.always.on {
             y += self.p(14.0);
-            let words = if self.always.paused && !self.always.can { "Watching by itself is paused, from the icon beside the clock." } else if !self.always.runs && self.always.on && !self.always.can { "Watching by itself is on, but it isn't running right now." } else if !self.always.on { "Shimatsu can also notice new programs by itself. Turn that on in Settings, under Watch installations." } else if self.always.paused { "Watching by itself is paused. Settings can turn it on again." } else if !self.always.runs { "Watching by itself is on, but it isn't running right now. Settings can start it again." } else { "Shimatsu also notices new programs by itself. They show up here." };
+            let words = if self.always.paused && !self.always.can { tr("Watching by itself is paused, from the icon beside the clock.") } else if !self.always.runs && self.always.on && !self.always.can { tr("Watching by itself is on, but it isn't running right now.") } else if !self.always.on { tr("Shimatsu can also notice new programs by itself. Turn that on in Settings, under Watch installations.") } else if self.always.paused { tr("Watching by itself is paused. Settings can turn it on again.") } else if !self.always.runs { tr("Watching by itself is on, but it isn't running right now. Settings can start it again.") } else { tr("Shimatsu also notices new programs by itself. They show up here.") };
             y += self.note(x0, y, bw, ic::EYE, if self.always.on && self.always.runs && !self.always.paused { t.ok } else { t.muted }, words, F::Body);
         }
         if !self.records.is_empty() {
             y += self.p(26.0);
-            self.cv.text(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, "Watched before");
+            self.cv.text(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, tr("Watched before"));
             y += self.p(30.0);
             let cols = self.cols(x0, w, &[26.0, 240.0, -1.0, 140.0]);
             let rh = self.p(46.0);
@@ -2191,9 +2227,9 @@ impl App {
                 self.letter(cols[0].0, y + (rh - s) / 2, false, color_of(&name), &name);
                 self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &name);
                 use shimatsu_list::watch::Auto;
-                let how = match rec.auto { Auto::Seen => "Shimatsu noticed it by itself", Auto::Later => "Came while Shimatsu wasn't watching", Auto::No if rec.traced => "Windows reported who did what", Auto::No => "Compared before and after" };
-                let n = self.records[i].certain();
-                let said = format!("{} {} noted{}. {how}.", commas(n), if n == 1 { "thing" } else { "things" }, if rec.joined { ", with later updates" } else { "" });
+                let how = match rec.auto { Auto::Seen => tr("Shimatsu noticed it by itself."), Auto::Later => tr("Came while Shimatsu wasn't watching."), Auto::No if rec.traced => tr("Windows reported who did what."), Auto::No => tr("Compared before and after.") };
+                let n = self.records[i].certain() as u64;
+                let said = sentences(&[&if rec.joined { count("{n} things noted, with later updates.", n, &[]) } else { count("{n} things noted.", n, &[]) }, how]);
                 let said = self.cv.short(F::Body, &said, cols[2].1);
                 self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &said);
                 let d = shimatsu_list::classic::day(rec.start.saturating_add(11_644_473_600).saturating_mul(10_000_000)).map(day_long).unwrap_or_default();
@@ -2208,7 +2244,7 @@ impl App {
         for h in self.hits[first..].iter_mut() { h.0 = h.0.and(body); }
         if let Some(n) = line {
             let f = self.foot(list);
-            self.foot_text(f, f.right(), "", &n, "");
+            self.foot_text(f, f.right(), &n, "");
         }
     }
 
@@ -2216,29 +2252,29 @@ impl App {
     fn watch_now(&mut self, main: R, st: Watching) {
         let t = self.t();
         let list = main;
-        let name = match &st { Watching::Setup { name, .. } => name.clone(), _ => "The setup".into() };
-        let (title, line) = match &st {
-            Watching::Asking => ("Getting ready to watch".to_string(), "Windows asks whether Shimatsu may use its reporting.".to_string()),
-            Watching::Photo(true) => ("Getting ready to watch".into(), "A photo of the places programs install to, first. It takes a few seconds.".into()),
-            Watching::Photo(false) => ("Looking at what changed".into(), "A photo again, to compare. It takes a few seconds.".into()),
-            Watching::Setup { secs, .. } => (format!("Watching {name}'s setup"), format!("Install it as usual, in its own window. {secs} s so far.")),
+        let name = match &st { Watching::Setup { name, .. } => name.clone(), _ => tr("The setup").into() };
+        let (title, line): (String, String) = match &st {
+            Watching::Asking => (tr("Getting ready to watch").into(), tr("Windows asks whether Shimatsu may use its reporting.").into()),
+            Watching::Photo(true) => (tr("Getting ready to watch").into(), tr("A photo of the places programs install to, first. It takes a few seconds.").into()),
+            Watching::Photo(false) => (tr("Looking at what changed").into(), tr("A photo again, to compare. It takes a few seconds.").into()),
+            Watching::Setup { secs, .. } => (fill("Watching {name}'s setup", &[("name", &name)]), fill("Install it as usual, in its own window. {secs} s so far.", &[("secs", secs)])),
         };
         let y0 = self.big_head(list, color_of(&name), &name, &title, &line);
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         let mut y = y0 + self.p(8.0);
         if let Watching::Setup { still, traced, .. } = &st {
-            let how = if *traced { "Windows reports which program writes what, so what other programs do meanwhile stays out of the list." } else { "Shimatsu compares before and after. What other programs do meanwhile may show up as Not sure." };
+            let how = if *traced { tr("Windows reports which program writes what, so what other programs do meanwhile stays out of the list.") } else { tr("Shimatsu compares before and after. What other programs do meanwhile may show up as Not sure.") };
             y += self.note(x0, y, w.min(self.p(720.0)), ic::EYE, t.muted, how, F::Body) + self.p(12.0);
-            if !still.is_empty() { y += self.note(x0, y, w.min(self.p(720.0)), ic::DASH, t.muted, &format!("Still running: {}. If the setup is done and only the program itself runs, say it's finished.", still.join(", ")), F::Body); }
+            if !still.is_empty() { y += self.note(x0, y, w.min(self.p(720.0)), ic::DASH, t.muted, &fill("Still running: {names}. If the setup is done and only the program itself runs, say it's finished.", &[("names", &still.join(", "))]), F::Body); }
         }
         let _ = y;
         let f = self.foot(list);
         let by = f.y + (f.h - self.p(36.0)) / 2;
         if matches!(st, Watching::Setup { .. }) {
-            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Stop watching", Act::WatchCancel), (true, None, "It's finished", Act::WatchDone)]);
-            self.foot_text(f, left, "Nothing is removed", "", "Shimatsu only looks. The list is kept, so removing it later is clean.");
+            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, tr("Stop watching"), Act::WatchCancel), (true, None, tr("It's finished"), Act::WatchDone)]);
+            self.foot_text(f, left, tr("<b>Nothing is removed</b>"), tr("Shimatsu only looks. The list is kept, so removing it later is clean."));
         } else {
-            self.foot_text(f, f.right(), "Nothing is removed", "", "Shimatsu only looks.");
+            self.foot_text(f, f.right(), tr("<b>Nothing is removed</b>"), tr("Shimatsu only looks."));
         }
     }
 
@@ -2254,12 +2290,12 @@ impl App {
         let (list, pane) = self.pane(main);
         let name = wd.program.as_ref().map_or_else(|| wd.rec.setup_name(), |p| p.name.clone());
         let auto = wd.rec.auto != shimatsu_list::watch::Auto::No;
-        let title = match (wd.program.is_some(), auto) { (true, true) => format!("{name} is installed. This is what Shimatsu noted."), (true, false) => format!("{name} is installed. This is what its setup did."), (false, true) => format!("This is what Shimatsu noted about {name}."), (false, false) => format!("This is what {name} did.") };
-        let line = if wd.rec.auto == shimatsu_list::watch::Auto::Later { "It came while Shimatsu wasn't watching. What isn't proven is marked Not sure." } else if auto { "Shimatsu noticed it by itself. What isn't proven is marked Not sure." } else if wd.rec.traced { "Shimatsu remembers it, so uninstalling will be clean." } else { "Shimatsu compared before and after, so some things are only Not sure." };
+        let title = match (wd.program.is_some(), auto) { (true, true) => fill("{name} is installed. This is what Shimatsu noted.", &[("name", &name)]), (true, false) => fill("{name} is installed. This is what its setup did.", &[("name", &name)]), (false, true) => fill("This is what Shimatsu noted about {name}.", &[("name", &name)]), (false, false) => fill("This is what {name} did.||name of a setup", &[("name", &name)]) };
+        let line = if wd.rec.auto == shimatsu_list::watch::Auto::Later { tr("It came while Shimatsu wasn't watching. What isn't proven is marked Not sure.") } else if auto { tr("Shimatsu noticed it by itself. What isn't proven is marked Not sure.") } else if wd.rec.traced { tr("Shimatsu remembers it, so uninstalling will be clean.") } else { tr("Shimatsu compared before and after, so some things are only Not sure.") };
         let mut y0 = self.big_head(list, color_of(&name), &name, &title, line);
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         // Why something couldn't be turned off or removed.
-        if let Some(n) = self.notice.clone() { y0 += self.note(x0, y0, w, ic::DASH, t.warn, &n, F::Body) + self.p(10.0); }
+        if let Some(n) = self.notice.clone() { y0 += self.note(x0, y0, w, ic::DASH, t.warn, &said(&n), F::Body) + self.p(10.0); }
         let cols = self.cols(x0, w, &[12.0, 170.0, 220.0, -1.0, 72.0]);
         let rh = self.p(46.0);
         let f = R::new(list.x, list.bottom() - self.p(FOOT), list.w, self.p(FOOT));
@@ -2277,27 +2313,28 @@ impl App {
             if self.wsel == Some(n) { self.cv.fill(r, t.soft); } else if self.hot(Act::WRow(n)) { self.cv.fill(r, t.raised); }
             self.hit(r.and(body), Act::WRow(n));
             self.dot(cols[0].0, cy, k, 12.0);
-            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if fd.group == G::Probably { "Not sure" } else { KINDS[fd.kind as usize] });
+            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if fd.group == G::Probably { tr("Not sure") } else { tr(KINDS[fd.kind as usize]) });
             let nm = self.cv.short(F::Body, &it.name, cols[2].1);
             self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.ink, &nm);
-            let place = self.cv.short(F::Body, &it.place, cols[3].1);
+            let whole = place_of(&it.place);
+            let place = self.cv.short(F::Body, &whole, cols[3].1);
             self.cv.text(F::Body, R::new(cols[3].0, y, cols[3].1, rh), t.muted, &place);
-            if place != it.place || nm != it.name { self.tip(r, &it.place); }
+            if place != whole || nm != it.name { self.tip(r, &whole); }
             if fd.bytes > 0 { self.cv.text_r(F::Num, R::new(cols[4].0, y + self.p(1.0), cols[4].1, rh), t.ink, &size(fd.bytes)); }
             y += rh;
             self.sep(list.x, y - self.p(1.0), list.w);
         }
         y += self.p(18.0);
-        if wd.found.is_empty() { y += self.note(x0, y, w, ic::DASH, t.muted, if auto { "Nothing of what Shimatsu noted is still there." } else { "The setup left nothing that is still there." }, F::Body) + self.p(8.0); }
-        for (who, n) in wd.rec.busy.iter().take(2) { y += self.note(x0, y, w, ic::CHECK, t.ok, &format!("{who} was busy at the same time. Its {n} {} in this list.", if *n == 1 { "change isn't" } else { "changes aren't" }), F::Body) + self.p(8.0); }
+        if wd.found.is_empty() { y += self.note(x0, y, w, ic::DASH, t.muted, if auto { tr("Nothing of what Shimatsu noted is still there.") } else { tr("The setup left nothing that is still there.") }, F::Body) + self.p(8.0); }
+        for (who, n) in wd.rec.busy.iter().take(2) { y += self.note(x0, y, w, ic::CHECK, t.ok, &count("{name} was busy at the same time. Its {n} changes aren't in this list.", *n as u64, &[("name", who)]), F::Body) + self.p(8.0); }
         let changed = wd.rec.entries.iter().filter(|e| !e.new && e.sure == shimatsu_list::watch::Sure::Changed).count();
-        if changed > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("It also changed {changed} {} that were there before. Those are never counted as its own.", if changed == 1 { "thing" } else { "things" }), F::Body) + self.p(8.0); }
-        if wd.rec.lost > 0 && auto { y += self.note(x0, y, w, ic::DASH, t.muted, "Windows had forgotten some changes already, so something may be missing.", F::Body); }
-        else if wd.rec.lost > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &format!("Windows lost {} of its reports, so something may be missing.", wd.rec.lost), F::Body); }
+        if changed > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &count("It also changed {n} things that were there before. Those are never counted as its own.", changed as u64, &[]), F::Body) + self.p(8.0); }
+        if wd.rec.lost > 0 && auto { y += self.note(x0, y, w, ic::DASH, t.muted, tr("Windows had forgotten some changes already, so something may be missing."), F::Body); }
+        else if wd.rec.lost > 0 { y += self.note(x0, y, w, ic::DASH, t.muted, &count("Windows lost {n} of its reports, so something may be missing.", wd.rec.lost as u64, &[]), F::Body); }
         // Into the box, never outright: the list is what tells later what was the program's.
         if self.is_live() {
             y += self.p(10.0);
-            if y >= body.y && y + self.p(30.0) <= body.bottom() { self.button(x0, y, true, false, Some(ic::TRASH), "Delete this list", Act::DropList); }
+            if y >= body.y && y + self.p(30.0) <= body.bottom() { self.button(x0, y, true, false, Some(ic::TRASH), tr("Delete this list"), Act::DropList); }
             y += self.p(30.0 + 12.0);
         }
         self.ends(y, body.bottom());
@@ -2305,9 +2342,9 @@ impl App {
         let f = self.foot(list);
         let by = f.y + (f.h - self.p(36.0)) / 2;
         // Its program went some other way since: what the list names may be in use by a newer one.
-        let back = if wd.program.is_some() { "Uninstall it" } else if !wd.rec.keys.is_empty() { "Show what's left" } else { "Take it all back" };
-        let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, back, Act::TakeBack), (true, None, if auto { "Back" } else { "Keep it" }, Act::KeepIt)]);
-        self.foot_text(f, left, &format!("{} {} noted", commas(wd.rec.certain()), if wd.rec.certain() == 1 { "thing" } else { "things" }), &format!(", {}", size(wd.bytes)), "");
+        let back = if wd.program.is_some() { tr("Uninstall it") } else if !wd.rec.keys.is_empty() { tr("Show what's left") } else { tr("Take it all back") };
+        let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, back, Act::TakeBack), (true, None, if auto { tr("Back||to the lists") } else { tr("Keep it||what a setup installed") }, Act::KeepIt)]);
+        self.foot_text(f, left, &count("<b>{n} things noted</b>, {size}", wd.rec.certain() as u64, &[("size", &size(wd.bytes))]), "");
         // The pane: the thing picked, or else what runs by itself.
         if let Some(it) = self.wsel.and_then(|i| self.witems.get(i)).cloned() {
             let fd = &wd.found[self.wsel.unwrap_or(0)];
@@ -2319,11 +2356,11 @@ impl App {
             let above = self.cv.clip(pane);
             y -= self.detail_start(Act::WRow(self.wsel.unwrap_or(0)));
             self.dot(x, y + lh / 2, k, 12.0);
-            self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, if fd.group == G::Probably { "Not sure" } else { KINDS[k] });
+            self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, if fd.group == G::Probably { tr("Not sure") } else { tr(KINDS[k]) });
             y += lh + gap;
             y += self.where_is(x, y, w, &it, 2);
             // The kind is said above already.
-            y += self.para(x, y, w, it.says.split_once(". ").map_or(it.says.as_str(), |s| s.1), F::Say, t.ink, 1.5);
+            y += self.para(x, y, w, &said(it.says.split_once(". ").map_or(it.says.as_str(), |s| s.1)), F::Say, t.ink, 1.5);
             self.cv.unclip(above);
             self.detail_end(pane, y, pane.bottom());
             return;
@@ -2333,21 +2370,21 @@ impl App {
         let mut y = pane.y + self.p(20.0);
         let (gap, lh) = (self.p(14.0), self.p(20.0));
         self.dot(x, y + lh / 2, 4, 12.0);
-        self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, KINDS[4]);
+        self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, tr(KINDS[4]));
         y += lh + gap;
-        let head = match bg.len() { 0 => "Nothing found".to_string(), 1 => "One thing runs by itself".into(), n => format!("{n} things run by themselves") };
+        let head = match bg.len() { 0 => tr("Nothing found").to_string(), 1 => tr("One thing runs by itself").into(), n => count("{n} things run by themselves", n as u64, &[]) };
         self.cv.text(F::H2, R::new(x, y, w, self.p(23.0)), t.ink, &head);
         y += self.p(23.0) + gap;
-        if bg.is_empty() { self.para(x, y, w, "Shimatsu found nothing here that starts by itself.", F::Say, t.ink, 1.5); }
+        if bg.is_empty() { self.para(x, y, w, tr("Shimatsu found nothing here that starts by itself."), F::Say, t.ink, 1.5); }
         for b in bg.iter().take(6) {
             self.sep(x, y, w);
             y += gap;
-            y += self.para(x, y, w, b.says.split_once(". ").map_or(b.says.as_str(), |x| x.1), F::Say, t.ink, 1.5) + gap;
+            y += self.para(x, y, w, &said(b.says.split_once(". ").map_or(b.says.as_str(), |x| x.1)), F::Say, t.ink, 1.5) + gap;
             // A service has no switch; the rest can be turned off without removing anything.
             let Some((i, e)) = wd.found.iter().position(|f| f.thing == b.thing).and_then(|i| Some((i, self.starter(&b.thing)?))) else { continue };
             if e.locked { continue; }
-            if !e.on { y += self.note(x, y, w, ic::CHECK, t.ok, "It's turned off.", F::Body) + self.p(8.0); }
-            self.button(x, y, true, false, None, if e.on { "Turn off" } else { "Turn it on again" }, Act::TurnItem(i));
+            if !e.on { y += self.note(x, y, w, ic::CHECK, t.ok, tr("It's turned off."), F::Body) + self.p(8.0); }
+            self.button(x, y, true, false, None, if e.on { tr("Turn off") } else { tr("Turn it on again") }, Act::TurnItem(i));
             y += self.p(30.0) + gap;
         }
     }
@@ -2355,7 +2392,7 @@ impl App {
     fn watch_demo(&mut self, main: R) {
         let t = self.t();
         let (list, pane) = self.pane(main);
-        let y0 = self.big_head(list, 0x8c2f39, "Quill PDF", "Quill PDF is installed. This is what its setup did.", "Shimatsu remembers it, so uninstalling will be clean.");
+        let y0 = self.big_head(list, 0x8c2f39, "Quill PDF", &fill("{name} is installed. This is what its setup did.", &[("name", &"Quill PDF")]), tr("Shimatsu remembers it, so uninstalling will be clean."));
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         let cols = self.cols(x0, w, &[12.0, 190.0, -1.0, 72.0]);
         let rh = self.p(50.0);
@@ -2366,7 +2403,7 @@ impl App {
             if k == 4 { self.cv.fill(r, t.soft); }
             let cy = y + rh / 2;
             self.dot(cols[0].0, cy, k, 12.0);
-            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if k == 7 { "Came along with it" } else { kind });
+            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if k == 7 { tr("Came along with it") } else { tr(kind) });
             self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, words);
             if b > 0 { self.cv.text_r(F::Num, R::new(cols[3].0, y + self.p(1.0), cols[3].1, rh), t.ink, &size(b)); }
             y += rh;
@@ -2374,19 +2411,19 @@ impl App {
             let _ = n;
         }
         y += self.p(18.0);
-        self.note(x0, y, w, ic::CHECK, t.ok, "Cobalt Player was busy at the same time. Its 37 changes aren't in this list.", F::Body);
+        self.note(x0, y, w, ic::CHECK, t.ok, &count("{name} was busy at the same time. Its {n} changes aren't in this list.", 37, &[("name", &"Cobalt Player")]), F::Body);
         let f = self.foot(list);
         let by = f.y + (f.h - self.p(36.0)) / 2;
-        let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, "Take it all back", Act::TakeBack), (true, None, "Keep it", Act::KeepIt)]);
-        self.foot_text(f, left, "286 things noted", ", 327 MB", "");
+        let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, tr("Take it all back"), Act::TakeBack), (true, None, tr("Keep it||what a setup installed"), Act::KeepIt)]);
+        self.foot_text(f, left, &count("<b>{n} things noted</b>, {size}", 286, &[("size", &size(327 << 20))]), "");
         // The pane: two things that run in the background.
         let (x, w) = (pane.x + self.p(20.0), pane.w - self.p(40.0));
         let mut y = pane.y + self.p(20.0);
         let (gap, lh) = (self.p(14.0), self.p(20.0));
         self.dot(x, y + lh / 2, 4, 12.0);
-        self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, KINDS[4]);
+        self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, tr(KINDS[4]));
         y += lh + gap;
-        self.cv.text(F::H2, R::new(x, y, w, self.p(23.0)), t.ink, "Two things you may not want");
+        self.cv.text(F::H2, R::new(x, y, w, self.p(23.0)), t.ink, tr("Two things you may not want"));
         y += self.p(23.0) + gap;
         for (i, (name, say)) in [("Quill Quickstart", "Starts every time you sign in. Quill PDF still works without it."), ("Quill Update Check", "A scheduled task, every day at 10:00. Without it you look for new versions yourself.")].into_iter().enumerate() {
             self.sep(x, y, w);
@@ -2394,7 +2431,7 @@ impl App {
             self.cv.text(F::Bold, R::new(x, y, w, lh), t.ink, name);
             y += lh + gap;
             y += self.para(x, y, w, say, F::Say, t.ink, 1.5) + gap;
-            if self.turned_off[i] { self.note(x, y + self.p(5.0), w, ic::CHECK, t.ok, "Turned off.", F::Body); } else { self.button(x, y, true, false, None, "Turn off", Act::TurnOff(i)); }
+            if self.turned_off[i] { self.note(x, y + self.p(5.0), w, ic::CHECK, t.ok, tr("Turned off."), F::Body); } else { self.button(x, y, true, false, None, tr("Turn off"), Act::TurnOff(i)); }
             y += self.p(30.0) + gap;
         }
     }
@@ -2406,31 +2443,33 @@ impl App {
         let list = main;
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         let y = list.y + self.p(17.0);
-        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "History");
-        const SUB: &str = "Everything you removed, and the way back. Click one to see what's in the box.";
+        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("History"));
+        let sub = tr("Everything you removed, and the way back. Click one to see what's in the box.");
         let held: u64 = self.history.iter().map(|h| h.bytes).fold(0, u64::saturating_add);
-        let (holds, days) = (format!("The box holds {}", size(held)), format!("Each thing stays {} days", self.prefs.days()));
+        let (holds, days) = (fill("The box holds {size}", &[("size", &size(held))]), count("Each thing stays {n} days", self.prefs.days(), &[]));
         let side = self.cv.width(F::Bold, &holds).max(self.cv.width(F::Body, &days));
-        let y0 = if self.cv.width(F::Body, SUB) + self.p(24.0) + side <= w {
-            self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, SUB);
+        let y0 = if self.cv.width(F::Body, sub) + self.p(24.0) + side <= w {
+            self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, sub);
             self.cv.text_r(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, &holds);
             self.cv.text_r(F::Body, R::new(x0, y + self.p(22.0), w, self.p(20.0)), t.muted, &days);
             list.y + self.p(17.0 + 48.0 + 12.0)
         } else {
             // No room beside each other: the box on a line of its own.
             let mut y = y + self.p(28.0);
-            y += self.para(x0, y, w, SUB, F::Body, t.muted, 1.45);
-            let bw = self.cv.text(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, &format!("{holds}. "));
-            self.cv.text(F::Body, R::new(x0 + bw, y, w - bw, self.p(22.0)), t.muted, &format!("{days}."));
+            y += self.para(x0, y, w, sub, F::Body, t.muted, 1.45);
+            let bw = self.cv.text(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, &holds) + self.p(18.0);
+            self.cv.text(F::Body, R::new(x0 + bw, y, w - bw, self.p(22.0)), t.muted, &days);
             y + self.p(22.0 + 12.0)
         };
-        // Narrow: what it was makes way, and the name takes what's left.
-        let cols = if w >= self.p(26.0 + 200.0 + 92.0 + 112.0 + 92.0 + GAP * 5.0 + 120.0) { self.cols(x0, w, &[26.0, 200.0, -1.0, 92.0, 112.0, 92.0]) }
-            else { let c = self.cols(x0, w, &[26.0, -1.0, 92.0, 112.0, 92.0]); vec![c[0], c[1], (c[2].0, 0), c[2], c[3], c[4]] };
+        // Narrow: what it was makes way, and the name takes what's left. The days left and the button take what they need.
+        let left_w = self.history.iter().map(|h| self.cv.width(F::Body, &said(&h.left))).max().unwrap_or(0).clamp(self.p(112.0), self.p(190.0)) as f32 / self.cv.scale + 1.0;
+        let back_w = [tr("Undo"), tr("Swap")].iter().map(|s| self.button_w(true, true, true, s)).max().unwrap_or(0).max(self.p(92.0)) as f32 / self.cv.scale + 1.0;
+        let cols = if w >= self.p(26.0 + 200.0 + 92.0 + left_w + back_w + GAP * 5.0 + 120.0) { self.cols(x0, w, &[26.0, 200.0, -1.0, 92.0, left_w, back_w]) }
+            else { let c = self.cols(x0, w, &[26.0, -1.0, 92.0, left_w, back_w]); vec![c[0], c[1], (c[2].0, 0), c[2], c[3], c[4]] };
         // The hint below needs room too. Where the foot has too little, it comes after the last line.
         let f = R::new(list.x, list.bottom() - self.p(FOOT), list.w, self.p(FOOT));
-        let hint_w = f.w - self.p(PAD * 3.0) - if self.history.is_empty() { 0 } else { self.button_w(false, false, true, "Empty the box…") };
-        let hint_below = self.cv.wrap(F::Body, HINT, hint_w, 8).len() > 2;
+        let hint_w = f.w - self.p(PAD * 3.0) - if self.history.is_empty() { 0 } else { self.button_w(false, false, true, tr("Empty the box…")) };
+        let hint_below = self.cv.wrap(F::Body, tr(HINT), hint_w, 8).len() > 2;
         let rh = self.p(60.0);
         let body = R::new(list.x, y0, list.w, f.y - y0);
         let old = self.cv.clip(body);
@@ -2449,65 +2488,67 @@ impl App {
             let cy = y + rh / 2;
             let s = self.p(26.0);
             self.letter(cols[0].0, cy - s / 2, false, h.color, &h.name);
-            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &h.name);
-            if cols[2].1 > 0 { self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &h.what); }
+            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &title_of(&h.name));
+            if cols[2].1 > 0 { self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &said(&h.what)); }
             self.cv.text_r(F::Num, R::new(cols[3].0, y + self.p(1.0), cols[3].1, rh), t.ink, &size(h.bytes));
-            self.cv.text_r(F::Body, R::new(cols[4].0, y, cols[4].1, rh), t.muted, &h.left);
-            let bw = self.button_w(true, false, true, "Undo");
+            self.cv.text_r(F::Body, R::new(cols[4].0, y, cols[4].1, rh), t.muted, &said(&h.left));
             let swap = h.job.as_ref().is_some_and(|j| self.swaps(j));
-            self.button(cols[5].0 + cols[5].1 - bw, cy - self.p(15.0), true, swap, Some(ic::UNDO), if swap { "Swap" } else { "Undo" }, Act::Undo(i));
+            let label = if swap { tr("Swap") } else { tr("Undo") };
+            let bw = self.button_w(true, swap, true, label);
+            self.button(cols[5].0 + cols[5].1 - bw, cy - self.p(15.0), true, swap, Some(ic::UNDO), label, Act::Undo(i));
             y += rh;
             if open {
                 // Each thing in it, where it was. Many lines only make sense up to a point.
                 let (lh, most) = (self.p(24.0), 60);
-                let (tx, tr) = (cols[1].0, cols[3].0 + cols[3].1);
+                let (tx, end) = (cols[1].0, cols[3].0 + cols[3].1);
                 let n = h.things.len();
                 let top = y;
                 let tall = lh * (n.min(most) as i32 + (n > most || n == 0) as i32) + self.p(48.0);
                 self.cv.fill(R::new(list.x, top, list.w, tall), t.raised);
                 for (k, (what, b)) in h.things.iter().take(most).enumerate() {
+                    let what = &said(what);
                     let ly = top + k as i32 * lh;
                     if ly + lh < body.y || ly > body.bottom() { continue; }
                     let ww = cols[3].0 - tx - self.p(12.0);
                     let short = self.cv.short(F::Body, what, ww);
                     self.cv.text(F::Body, R::new(tx, ly, ww, lh), t.muted, &short);
                     if short != *what { let tip = R::new(tx, ly, ww, lh).and(body); if tip.h > 0 { self.tip(tip, what); } }
-                    if *b > 0 { self.cv.text_r(F::Num, R::new(cols[3].0, ly, tr - cols[3].0, lh), t.muted, &size(*b)); }
+                    if *b > 0 { self.cv.text_r(F::Num, R::new(cols[3].0, ly, end - cols[3].0, lh), t.muted, &size(*b)); }
                 }
                 let ly = top + n.min(most) as i32 * lh;
-                if n > most { self.cv.text(F::Body, R::new(tx, ly, w, lh), t.muted, &format!("and {} more", n - most)); }
-                if n == 0 { self.cv.text(F::Body, R::new(tx, ly, w, lh), t.muted, "Shimatsu sees what's in it the next time it has administrator rights."); }
+                if n > most { self.cv.text(F::Body, R::new(tx, ly, w, lh), t.muted, &fill("and {n} more", &[("n", &(n - most))])); }
+                if n == 0 { self.cv.text(F::Body, R::new(tx, ly, w, lh), t.muted, tr("Shimatsu sees what's in it the next time it has administrator rights.")); }
                 let by = top + tall - self.p(40.0);
-                if by >= body.y && by + self.p(30.0) <= body.bottom() { self.button(tx, by, true, false, Some(ic::TRASH), "Delete it for good…", Act::Erase(i)); }
+                if by >= body.y && by + self.p(30.0) <= body.bottom() { self.button(tx, by, true, false, Some(ic::TRASH), tr("Delete it for good…"), Act::Erase(i)); }
                 y += tall;
             }
             self.sep(list.x, y - self.p(1.0), list.w);
         }
-        if self.history.is_empty() { self.cv.text_c(F::Body, R::new(list.x, y0 + self.p(40.0), list.w, self.p(20.0)), t.muted, "The box is empty."); y = y0 + self.p(70.0); }
-        if hint_below { y += self.p(16.0); y += self.para(x0, y, w, HINT, F::Body, t.muted, 1.45) + self.p(12.0); }
+        if self.history.is_empty() { self.cv.text_c(F::Body, R::new(list.x, y0 + self.p(40.0), list.w, self.p(20.0)), t.muted, tr("The box is empty.")); y = y0 + self.p(70.0); }
+        if hint_below { y += self.p(16.0); y += self.para(x0, y, w, tr(HINT), F::Body, t.muted, 1.45) + self.p(12.0); }
         self.ends(y, body.bottom());
         self.cv.unclip(old);
         let f = self.foot(list);
-        if let Some(Stage::Finding(what)) = self.stage.clone() { self.foot_text(f, f.right(), &what, "…", ""); return; }
+        if let Some(Stage::Finding(what)) = self.stage.clone() { self.foot_text(f, f.right(), &format!("<b>{}</b>…", said(&what)), ""); return; }
         let by = f.y + (f.h - self.p(36.0)) / 2;
         if let Some(rows) = self.sure.clone() {
             let these: Vec<&Past> = rows.iter().filter_map(|&i| self.history.get(i)).collect();
             let n: usize = these.iter().map(|h| h.things.len()).sum();
             let b: u64 = these.iter().map(|h| h.bytes).fold(0, u64::saturating_add);
             let asks = these.iter().any(|h| h.job.as_ref().is_some_and(|j| j.split('|').any(|j| j.starts_with("A:"))));
-            let what = match these.as_slice() { [one] => format!("Delete {} for good?", one.name), _ => "Empty the whole box?".into() };
-            let rest = if n > 0 { format!(" {n} {}, {}.", if n == 1 { "thing" } else { "things" }, size(b)) } else { format!(" {}.", size(b)) };
-            let second = format!("Undo can't bring it back after that.{}", if asks { " Windows asks for administrator rights." } else { "" });
-            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::TRASH), "Delete for good", Act::EraseYes), (true, None, "Keep it", Act::EraseNo)]);
-            self.foot_text(f, left, &what, &rest, &second);
+            let what = match these.as_slice() { [one] => fill("Delete {name} for good?", &[("name", &title_of(&one.name))]), _ => tr("Empty the whole box?").into() };
+            let rest = if n > 0 { count("{n} things, {size}.", n as u64, &[("size", &size(b))]) } else { fill("{size}.||a size, as a sentence", &[("size", &size(b))]) };
+            let second = sentences(&[tr("Undo can't bring it back after that."), if asks { tr("Windows asks for administrator rights.") } else { "" }]);
+            let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::TRASH), tr("Delete for good"), Act::EraseYes), (true, None, tr("Keep it||what is in the box"), Act::EraseNo)]);
+            self.foot_text(f, left, &format!("<b>{what}</b> {rest}"), &second);
             return;
         }
-        let left = if self.history.is_empty() { f.right() - self.p(PAD) } else { self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::TRASH), "Empty the box…", Act::EraseAll)]) };
-        if let Some(n) = self.notice.clone() { self.foot_text(f, left, "", "", &n); return; }
+        let left = if self.history.is_empty() { f.right() - self.p(PAD) } else { self.buttons_right(f.right() - self.p(PAD), by, &[(false, Some(ic::TRASH), tr("Empty the box…"), Act::EraseAll)]) };
+        if let Some(n) = self.notice.clone() { self.foot_text(f, left, "", &said(&n)); return; }
         if hint_below { return; }
-        let lines = self.cv.wrap(F::Body, HINT, left - f.x - self.p(PAD * 2.0), 8).len() as i32;
+        let lines = self.cv.wrap(F::Body, tr(HINT), left - f.x - self.p(PAD * 2.0), 8).len() as i32;
         let lh = self.p(14.0 * 1.45);
-        self.para(f.x + self.p(PAD), f.y + (f.h - lh * lines) / 2, left - f.x - self.p(PAD * 2.0), HINT, F::Body, t.muted, 1.45);
+        self.para(f.x + self.p(PAD), f.y + (f.h - lh * lines) / 2, left - f.x - self.p(PAD * 2.0), tr(HINT), F::Body, t.muted, 1.45);
     }
     // ---- Startup ----
 
@@ -2515,8 +2556,8 @@ impl App {
         let t = self.t();
         let (x0, w) = (main.x + self.p(PAD), main.w - self.p(PAD * 2.0));
         let y = main.y + self.p(17.0);
-        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "Startup");
-        self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, "What starts by itself. Turning one off removes nothing, and you can turn it on again.");
+        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("Startup||page"));
+        self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, tr("What starts by itself. Turning one off removes nothing, and you can turn it on again."));
         let y0 = main.y + self.p(17.0 + 48.0 + 12.0);
         let foot_h = if self.is_live() { self.p(FOOT) } else { 0 };
         let body = R::new(main.x, y0, main.w, main.bottom() - foot_h - y0);
@@ -2537,13 +2578,13 @@ impl App {
                 let cy = y + rh / 2;
                 let l = self.p(26.0);
                 self.letter(cols[0].0, cy - l / 2, false, s.color, if s.program.is_empty() { &s.name } else { &s.program });
-                let mut cut = false;
-                for (c, f, ink, words) in [(1, F::Bold, t.ink, &s.name), (2, F::Body, t.muted, &s.program), (3, F::Body, t.muted, &s.how)] {
+                let (mut cut, how) = (false, said(&s.how));
+                for (c, f, ink, words) in [(1, F::Bold, t.ink, &s.name), (2, F::Body, t.muted, &s.program), (3, F::Body, t.muted, &how)] {
                     let said = self.cv.short(f, words, cols[c].1);
                     cut |= said != *words;
                     self.cv.text(f, R::new(cols[c].0, y, cols[c].1, rh), ink, &said);
                 }
-                if cut { self.tip(r, &[&s.name, &s.program, &s.how].into_iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(". ")); }
+                if cut { self.tip(r, &[&s.name, &s.program, &how].into_iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(". ")); }
                 if s.locked { let k = self.p(18.0); self.cv.icon(ic::LOCK, cols[4].0 + cols[4].1 - k, cy - k / 2, k, t.muted); } else {
                     // A switch.
                     let (sw, sh) = (self.p(40.0), self.p(22.0));
@@ -2566,10 +2607,10 @@ impl App {
         if !self.is_live() { return; }
         let f = self.foot(main);
         let on = self.starts.iter().filter(|s| s.on).count();
-        if let Some(Stage::Finding(what)) = self.stage.clone() { self.foot_text(f, f.right(), &what, "…", ""); }
-        else if let Some(n) = self.notice.clone() { self.foot_text(f, f.right(), "", "", &n); }
-        else if self.starts.is_empty() { self.foot_text(f, f.right(), "Looking at what starts", "…", ""); }
-        else { self.foot_text(f, f.right(), &format!("{on} on, {} off", self.starts.len() - on), "", "Windows' own tasks and services aren't listed here."); }
+        if let Some(Stage::Finding(what)) = self.stage.clone() { self.foot_text(f, f.right(), &format!("<b>{}</b>…", said(&what)), ""); }
+        else if let Some(n) = self.notice.clone() { self.foot_text(f, f.right(), "", &said(&n)); }
+        else if self.starts.is_empty() { self.foot_text(f, f.right(), tr("<b>Looking at what starts</b>…"), ""); }
+        else { self.foot_text(f, f.right(), &fill("<b>{on} on, {off} off</b>", &[("on", &on), ("off", &(self.starts.len() - on))]), tr("Windows' own tasks and services aren't listed here.")); }
     }
 
     // ---- Settings ----
@@ -2578,22 +2619,22 @@ impl App {
         let t = self.t();
         let (x, w) = (main.x + self.p(PAD), (main.w - self.p(PAD * 2.0)).min(self.p(820.0)));
         let mut y = main.y + self.p(18.0) - self.p(self.scroll);
-        self.button(x, y, true, false, None, "Back to Settings", Act::Extensions);
+        self.button(x, y, true, false, None, tr("Back to Settings"), Act::Extensions);
         y += self.p(48.0);
-        self.cv.text(F::Title, R::new(x, y, w, self.p(30.0)), t.ink, "Browser extensions");
+        self.cv.text(F::Title, R::new(x, y, w, self.p(30.0)), t.ink, tr("Browser extensions"));
         y += self.p(40.0);
-        y += self.para(x, y, w, "Your browser handles changes. Check the profile there first. Firefox opens its current profile. Sizes include old versions still on disk.", F::Body, t.muted, 1.45);
-        y += self.para(x, y, w, &self.addon_status.clone(), F::Body, t.accent_ink, 1.45) + self.p(16.0);
+        y += self.para(x, y, w, tr("Your browser handles changes. Check the profile there first. Firefox opens its current profile. Sizes include old versions still on disk."), F::Body, t.muted, 1.45);
+        y += self.para(x, y, w, &said(&self.addon_status), F::Body, t.accent_ink, 1.45) + self.p(16.0);
         let items = self.addons.take().unwrap_or_default();
         for (i, e) in items.iter().enumerate() {
             self.sep(x, y, w);
-            let b = self.button_w(true, false, false, "Manage");
+            let b = self.button_w(true, false, false, tr("Manage||browser extensions"));
             let col = w - b - self.p(14.0);
             self.cv.text(F::Semi, R::new(x, y+self.p(10.0), col, self.p(23.0)), t.ink, &e.name);
-            let detail = format!("{:?} · {} · {}", e.browser, e.profile, e.bytes.map_or_else(|| "Size unknown".into(), size));
+            let detail = format!("{:?} · {} · {}", e.browser, e.profile, e.bytes.map_or_else(|| tr("Size unknown").into(), size));
             self.cv.text(F::Body, R::new(x, y+self.p(34.0), col, self.p(23.0)), t.muted, &detail);
-            self.button(x + w - b, y + self.p(16.0), true, false, None, "Manage", Act::Manage(i));
-            self.labels.push((Act::Manage(i), format!("Manage {}, {detail}", e.name)));
+            self.button(x + w - b, y + self.p(16.0), true, false, None, tr("Manage||browser extensions"), Act::Manage(i));
+            self.labels.push((Act::Manage(i), fill("Manage {name}, {detail}||browser extension", &[("name", &e.name), ("detail", &detail)])));
             y += self.p(66.0);
         }
         self.addons = Some(items);
@@ -2603,9 +2644,9 @@ impl App {
         let t = self.t();
         let (x0, w) = (main.x + self.p(PAD), main.w - self.p(PAD * 2.0));
         let mut y = main.y + self.p(17.0) - self.p(self.scroll);
-        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "Settings");
+        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("Settings"));
         y += self.p(26.0 + 22.0);
-        self.cv.text(F::Bold, R::new(x0, y, w, self.p(20.0)), t.ink, "Theme");
+        self.cv.text(F::Bold, R::new(x0, y, w, self.p(20.0)), t.ink, tr("Theme"));
         y += self.p(20.0 + 12.0);
         // Cards: the title bar's picture, the name, and the theme's colours.
         let (cw, ch, gap) = (self.p(206.0), self.p(118.0), self.p(14.0));
@@ -2640,7 +2681,7 @@ impl App {
             self.corners(inner, rad - e, edge);
             let ly = top.bottom();
             let nh = self.p(26.0);
-            let nw = self.cv.text(F::Semi, R::new(inner.x + self.p(12.0), ly + self.p(8.0), inner.w, nh), th.ink, th.name);
+            let nw = self.cv.text(F::Semi, R::new(inner.x + self.p(12.0), ly + self.p(8.0), inner.w, nh), th.ink, tr(th.name));
             self.cv.text(F::Body, R::new(inner.x + self.p(18.0) + nw, ly + self.p(8.0), inner.w, nh), th.muted, th.signs);
             let s = self.p(14.0);
             for (k, c) in [th.accent, th.ok, th.warn, th.line_strong].into_iter().enumerate() {
@@ -2651,21 +2692,23 @@ impl App {
         let rows = (THEMES.len() as i32 + per - 1) / per;
         y += rows * (ch + gap) + self.p(10.0);
         let pr = self.prefs;
+        let keep = KEEP.map(|d| count("{n} days", d, &[]));
         // Each row: its number for Act::Set, its name, its choices, the one chosen, and what that means.
         let mut rows: Vec<(u8, &str, Vec<&str>, u8, String)> = vec![
-            (0, "Animations", vec!["Like Windows", "Off"], pr.motion, if pr.motion == 1 { "Nothing moves.".into() } else if self.sys_smooth { "On, because they're on in Windows.".into() } else { "Off, because they're off in Windows.".into() }),
-            (1, "Removed things stay", vec!["7 days", "30 days", "90 days"], pr.keep, format!("In the box for {} days, so Undo can bring them back. Then they're deleted.", pr.days())),
-            (2, "Ticked for you", vec!["What is surely its own", "Nothing"], pr.tick, if pr.tick == 0 { "Leftovers that surely belonged to the program are ticked, ready to clean up.".into() } else { "Nothing is ticked. You tick each leftover yourself.".into() }),
-            (3, "Uninstallers", vec!["Show their windows", "Quiet for several", "Quiet when they can"], pr.quiet, match pr.quiet { 0 => "Each uninstaller asks its own questions, also when you pick several.".into(), 1 => "One program: its uninstaller asks its questions. Several: they run quietly, one after the other.".into(), _ => "Uninstallers run without their questions, where the program allows it.".into() }),
+            (11, tr("Language"), std::iter::once(tr("Same as Windows")).chain(Lang::ALL.iter().map(|l| l.name())).collect(), pr.lang.and_then(|l| Lang::ALL.iter().position(|a| *a == l)).map_or(0, |i| i as u8 + 1), tr("Names of programs stay as they are, and so do the problem report and a saved list.").into()),
+            (0, tr("Animations"), vec![tr("Like Windows"), tr("Off||animations")], pr.motion, if pr.motion == 1 { tr("Nothing moves.") } else if self.sys_smooth { tr("On, because they're on in Windows.") } else { tr("Off, because they're off in Windows.") }.into()),
+            (1, tr("Removed things stay"), vec![keep[0].as_str(), &keep[1], &keep[2]], pr.keep, count("In the box for {n} days, so Undo can bring them back. Then they're deleted.", pr.days(), &[])),
+            (2, tr("Ticked for you"), vec![tr("What is surely its own"), tr("Nothing||is ticked for you")], pr.tick, if pr.tick == 0 { tr("Leftovers that surely belonged to the program are ticked, ready to clean up.") } else { tr("Nothing is ticked. You tick each leftover yourself.") }.into()),
+            (3, tr("Uninstallers"), vec![tr("Show their windows"), tr("Quiet for several"), tr("Quiet when they can")], pr.quiet, match pr.quiet { 0 => tr("Each uninstaller asks its own questions, also when you pick several."), 1 => tr("One program: its uninstaller asks its questions. Several: they run quietly, one after the other."), _ => tr("Uninstallers run without their questions, where the program allows it.") }.into()),
         ];
         let w8 = self.always;
-        rows.push((4, "Watch installations", if w8.can { vec!["Only when I start one", "Always"] } else { vec![] }, w8.on as u8, w8.words().into()));
-        if w8.can && w8.on { rows.push((5, "After an installation", vec!["Say so", "Say nothing"], pr.tell, if pr.tell == 0 { "A small message says what was installed. Not for updates.".into() } else { "Shimatsu says nothing. What it noted is on the Watch page.".into() })); }
+        rows.push((4, tr("Watch installations"), if w8.can { vec![tr("Only when I start one"), tr("Always||watch installations")] } else { vec![] }, w8.on as u8, w8.words().into()));
+        if w8.can && w8.on { rows.push((5, tr("After an installation"), vec![tr("Say so"), tr("Say nothing")], pr.tell, if pr.tell == 0 { tr("A small message says what was installed. Not for updates.") } else { tr("Shimatsu says nothing. What it noted is on the Watch page.") }.into())); }
         // Updates goes through this same loop: drawn by a loop of its own, rustc 1.99's LLVM crashed on it in release
         // builds ("SmallVector unable to grow").
-        rows.push((10, "Restore point", vec!["Off", "Before removing"], pr.point as u8,
-            "At most one in 24 hours. Needs administrator rights. Windows may reuse a recent point. If it cannot confirm one, that removal stops, and the next one asks again.".into()));
-        rows.push((9, "Updates", vec!["Once a day", "Only when I ask"], pr.updates, self.update_words()));
+        rows.push((10, tr("Restore point"), vec![tr("Off||restore point"), tr("Before removing")], pr.point as u8,
+            tr("At most one in 24 hours. Needs administrator rights. Windows may reuse a recent point. If it cannot confirm one, that removal stops, and the next one asks again.").into()));
+        rows.push((9, tr("Updates"), vec![tr("Once a day"), tr("Only when I ask")], pr.updates, self.update_words()));
         // Narrow: the names only as wide as the longest needs, so the choices have room.
         let widest = rows.iter().map(|r| self.cv.width(F::Semi, r.1)).max().unwrap_or(0) + self.p(20.0);
         let lw = if w < self.p(640.0) { widest.min(self.p(220.0)) } else { self.p(220.0) };
@@ -2680,7 +2723,7 @@ impl App {
                 // One that would run past the edge starts a line of its own.
                 if bx > x0 + lw + self.p(10.0) && bx + self.button_w(true, k as u8 == *on, false, c) > x0 + w { bx = x0 + lw + self.p(10.0); y += self.p(30.0 + 8.0); }
                 bx += self.button(bx, y, true, k as u8 == *on, None, c, Act::Set(*r, k as u8)) + self.p(8.0);
-                self.labels.push((Act::Set(*r, k as u8), format!("{label}, {c}{}", if k as u8 == *on { ", selected" } else { "" })));
+                self.labels.push((Act::Set(*r, k as u8), fill(if k as u8 == *on { key("{label}, {choice}, selected") } else { key("{label}, {choice}||a setting and one of its choices") }, &[("label", label), ("choice", c)])));
             }
             y += self.p(30.0 + 6.0);
             y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), said, F::Body, t.muted, 1.45) + self.p(12.0);
@@ -2688,40 +2731,48 @@ impl App {
         y = self.updates_row(x0, w, lw, y);
         self.sep(main.x, y, main.w);
         let rh = self.p(52.0);
-        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "Browser extensions");
-        self.button(x0 + lw + self.p(10.0), y + self.p(11.0), true, false, None, "Read extension details", Act::Extensions);
+        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, tr("Browser extensions"));
+        self.button(x0 + lw + self.p(10.0), y + self.p(11.0), true, false, None, tr("Read extension details"), Act::Extensions);
         y += rh;
         self.sep(main.x, y, main.w);
-        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "Problems");
-        let b = self.button(x0 + lw + self.p(10.0), y + (rh - self.p(30.0)) / 2, true, false, None, "Show the list", Act::Problems(0));
-        self.cv.text(F::Body, R::new(x0 + lw + self.p(22.0) + b, y, w - lw - self.p(22.0) - b, rh), t.muted, "What went wrong in Shimatsu, without names. It stays on this PC.");
-        y += rh;
+        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, tr("Problems"));
+        let b = self.button(x0 + lw + self.p(10.0), y + (rh - self.p(30.0)) / 2, true, false, None, tr("Show the list"), Act::Problems(0));
+        y += self.beside(x0 + lw + self.p(22.0) + b, y, w - lw - self.p(22.0) - b, tr("What went wrong in Shimatsu, without names. It stays on this PC."));
         self.sep(main.x, y, main.w);
-        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "Version");
-        let kind = match crate::setup::portable() { Some(f) => format!("{}, portable. These settings are in {}.", crate::setup::VERSION, f.display()), None => crate::setup::VERSION.to_string() };
+        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, tr("Version"));
+        let kind = match crate::setup::portable() { Some(f) => fill("{version}, portable. These settings are in {path}.", &[("version", &crate::setup::VERSION), ("path", &f.display())]), None => crate::setup::VERSION.to_string() };
         let kind = self.cv.short(F::Body, &kind, w - lw - self.p(10.0));
         self.cv.text(F::Body, R::new(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), rh), t.muted, &kind);
         y += rh;
         self.sep(main.x, y, main.w);
-        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, "About");
+        self.cv.text(F::Semi, R::new(x0, y, lw, rh), t.ink, tr("About"));
         let (bx, by) = (x0 + lw + self.p(10.0), y + (rh - self.p(30.0)) / 2);
-        let b = self.button(bx, by, true, false, None, "Licences", Act::Legal(true)) + self.p(8.0);
-        let b = b + self.button(bx + b, by, true, false, None, "Shimatsu's web page", Act::Web) + self.p(12.0);
-        let said = self.cv.short(F::Body, "© 2026 invictus-1. Free software under the GPL 3, without any warranty.", w - lw - self.p(10.0) - b);
-        self.cv.text(F::Body, R::new(bx + b, y, w - lw - self.p(10.0) - b, rh), t.muted, &said);
-        self.ends(y + rh, main.bottom());
+        let b = self.button(bx, by, true, false, None, tr("Licences"), Act::Legal(true)) + self.p(8.0);
+        let b = b + self.button(bx + b, by, true, false, None, tr("Shimatsu's web page"), Act::Web) + self.p(12.0);
+        y += self.beside(bx + b, y, w - lw - self.p(10.0) - b, tr("© 2026 invictus-1. Free software under the GPL 3, without any warranty."));
+        self.ends(y, main.bottom());
+    }
+    /// A line's words beside its button, on two lines or more if they need them. Returns the line's height.
+    fn beside(&mut self, x: i32, y: i32, w: i32, s: &str) -> i32 {
+        let c = self.t().muted;
+        let lh = self.p(14.0 * 1.45);
+        let n = self.cv.wrap(F::Body, s, w, 8).len() as i32;
+        let h = self.p(52.0).max(lh * n + self.p(16.0));
+        // One line stands level with the button; more begin a little higher.
+        self.para(x, if n > 1 { y + self.p(8.0) } else { y + (self.p(52.0) - lh) / 2 }, w, s, F::Body, c, 1.45);
+        h
     }
     /// What "Updates" in Settings says: how often Shimatsu asks, or what came of asking.
     fn update_words(&self) -> String {
         use live::Up;
         match &self.update {
-            None | Some(Up::Fresh(true) | Up::Failed(_, true)) => if self.prefs.updates == 0 { "Once a day, while this window is open, Shimatsu asks GitHub whether there's a newer version. It only tells you: nothing is downloaded or installed without your click.".to_string() } else { "Shimatsu asks GitHub only when you press Check now. Nothing is downloaded or installed without your click.".to_string() },
-            Some(Up::Checking) => "Asking GitHub…".into(),
-            Some(Up::Fresh(false)) => format!("Shimatsu {} is the newest version.", crate::setup::VERSION),
-            Some(Up::Failed(e, _)) => e.clone(),
-            Some(Up::Fetching) => "Downloading, and checking that it's signed as Shimatsu's…".into(),
-            Some(Up::Ready(_)) => "Opening the setup. Shimatsu closes so it can be updated.".into(),
-            Some(Up::Newer(r, _)) => format!("Shimatsu {} is out. You have {}.", r.version, crate::setup::VERSION),
+            None | Some(Up::Fresh(true) | Up::Failed(_, true)) => if self.prefs.updates == 0 { tr("Once a day, while this window is open, Shimatsu asks GitHub whether there's a newer version. It only tells you: nothing is downloaded or installed without your click.").into() } else { tr("Shimatsu asks GitHub only when you press Check now. Nothing is downloaded or installed without your click.").into() },
+            Some(Up::Checking) => tr("Asking GitHub…").into(),
+            Some(Up::Fresh(false)) => fill("Shimatsu {version} is the newest version.", &[("version", &crate::setup::VERSION)]),
+            Some(Up::Failed(e, _)) => said(e),
+            Some(Up::Fetching) => tr("Downloading, and checking that it's signed as Shimatsu's…").into(),
+            Some(Up::Ready(_)) => tr("Opening the setup. Shimatsu closes so it can be updated.").into(),
+            Some(Up::Newer(r, _)) => fill("Shimatsu {version} is out. You have {own}.", &[("version", &r.version), ("own", &crate::setup::VERSION)]),
         }
     }
     /// Under "Updates" in Settings: the button to ask now, and a newer version's news.
@@ -2730,7 +2781,7 @@ impl App {
         let t = self.t();
         let (x, pw) = (x0 + lw + self.p(10.0), w - lw - self.p(10.0));
         if !matches!(self.update, Some(Up::Checking | Up::Fetching)) {
-            self.button(x, y, true, false, None, "Check now", Act::Check);
+            self.button(x, y, true, false, None, tr("Check now"), Act::Check);
             y += self.p(30.0 + 14.0);
         }
         if let Some(Up::Newer(r, _)) = self.update.clone() {
@@ -2739,7 +2790,7 @@ impl App {
             for l in &lines { y += self.para(x + self.p(12.0), y, pw - self.p(12.0), l, F::Body, t.muted, 1.45) + self.p(2.0); }
             y += self.p(8.0);
             let portable = crate::setup::portable().is_some() || r.setup.is_none() || r.sig.is_none();
-            self.button(x, y, true, true, None, if portable { "Open the download page" } else { "Download and install" }, Act::Install);
+            self.button(x, y, true, true, None, if portable { tr("Open the download page") } else { tr("Download and install") }, Act::Install);
             y += self.p(30.0 + 14.0);
         }
         y
@@ -2755,9 +2806,9 @@ impl App {
             lines = parts.join("\n\n\n").lines().flat_map(|l| if l.trim().is_empty() { vec![String::new()] } else { self.cv.wrap(F::Code, l, w, 40) }).collect();
         }
         let mut y = main.y + self.p(14.0) - self.p(self.scroll);
-        self.button(x0, y, true, false, None, "Back to Settings", Act::Legal(false));
+        self.button(x0, y, true, false, None, tr("Back to Settings"), Act::Legal(false));
         y += self.p(30.0 + 16.0);
-        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "Licences");
+        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("Licences"));
         y += self.p(26.0 + 14.0);
         let lh = self.p(18.0);
         for (k, l) in lines.iter().enumerate() {
@@ -2775,34 +2826,34 @@ impl App {
         let t = self.t();
         let (x0, w) = (main.x + self.p(PAD), (main.w - self.p(PAD * 2.0)).min(self.p(820.0)));
         let mut y = main.y + self.p(14.0) - self.p(self.scroll);
-        self.button(x0, y, true, false, None, "Back to Settings", Act::Problems(1));
+        self.button(x0, y, true, false, None, tr("Back to Settings"), Act::Problems(1));
         y += self.p(30.0 + 16.0);
-        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, "Problems");
+        self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("Problems"));
         y += self.p(26.0 + 10.0);
-        y += self.para(x0, y, w, "When something goes wrong, Shimatsu writes down what, where and when, so it's easier to fix. It never writes down which programs you have or removed, names of files, folders or registry keys, or anything you typed. The list stays on this PC, and Shimatsu removes entries older than 30 days.", F::Body, t.muted, 1.45) + self.p(16.0);
+        y += self.para(x0, y, w, tr("When something goes wrong, Shimatsu writes down what, where and when, so it's easier to fix. It never writes down which programs you have or removed, names of files, folders or registry keys, or anything you typed. The list stays on this PC, and Shimatsu removes entries older than 30 days."), F::Body, t.muted, 1.45) + self.p(16.0);
         for (k, p) in pr.list.iter().enumerate() {
             if k > 0 { self.sep(x0, y, w); }
             y += self.p(12.0);
-            let times = if p.times > 1 { format!("{}, {} times", p.when, p.times) } else { p.when.clone() };
+            let times = if p.times > 1 { count("{when}, {n} times", p.times as u64, &[("when", &words::moment(&p.when))]) } else { words::moment(&p.when) };
             let tw = self.cv.width(F::Small, &times);
-            self.cv.text(F::Semi, R::new(x0, y, w - tw - self.p(12.0), self.p(22.0)), t.ink, p.place);
+            self.cv.text(F::Semi, R::new(x0, y, w - tw - self.p(12.0), self.p(22.0)), t.ink, tr(p.place));
             self.cv.text(F::Small, R::new(x0 + w - tw, y, tw + 2, self.p(22.0)), t.muted, &times);
             y += self.p(24.0);
-            y += self.para(x0, y, w, p.what, F::Body, t.ink, 1.45) + self.p(2.0);
-            y += self.para(x0, y, w, p.fix, F::Body, t.muted, 1.45) + self.p(4.0);
+            y += self.para(x0, y, w, tr(p.what), F::Body, t.ink, 1.45) + self.p(2.0);
+            y += self.para(x0, y, w, tr(p.fix), F::Body, t.muted, 1.45) + self.p(4.0);
             let code = format!("code {}{}{}, {}, Shimatsu {}", p.code, if p.detail.is_empty() { "" } else { ", " }, p.detail, p.spot, p.version);
             self.cv.text(F::Code, R::new(x0, y, w, self.p(18.0)), t.muted, &code);
             y += self.p(18.0 + 12.0);
         }
         if pr.list.is_empty() {
-            let s = if !pr.here { "This window doesn't keep the list, so it can't show it. Another Shimatsu window has it, or this one was started as administrator." } else if pr.on { "The list is empty." } else { "No list is kept right now." };
+            let s = if !pr.here { tr("This window doesn't keep the list, so it can't show it. Another Shimatsu window has it, or this one was started as administrator.") } else if pr.on { tr("The list is empty.") } else { tr("No list is kept right now.") };
             y += self.para(x0, y, w, s, F::Semi, t.ink, 1.45) + self.p(14.0);
         } else {
             self.sep(x0, y, w);
             y += self.p(14.0);
-            self.cv.text(F::Bold, R::new(x0, y, w, self.p(20.0)), t.ink, "Report");
+            self.cv.text(F::Bold, R::new(x0, y, w, self.p(20.0)), t.ink, tr("Report"));
             y += self.p(20.0 + 6.0);
-            y += self.para(x0, y, w, "This is all that gets copied. Shimatsu never sends it: paste it wherever you ask for help.", F::Body, t.muted, 1.45) + self.p(10.0);
+            y += self.para(x0, y, w, tr("This is all that gets copied. Shimatsu never sends it: paste it wherever you ask for help."), F::Body, t.muted, 1.45) + self.p(10.0);
             let lines: Vec<String> = pr.report.lines().flat_map(|l| if l.is_empty() { vec![String::new()] } else { self.cv.wrap(F::Code, l, w - self.p(28.0), 8) }).collect();
             let lh = self.p(18.0);
             let box_ = R::new(x0, y, w, lh * lines.len() as i32 + self.p(24.0));
@@ -2810,21 +2861,21 @@ impl App {
             for (k, l) in lines.iter().enumerate() { self.cv.text(F::Code, R::new(x0 + self.p(14.0), y + self.p(12.0) + k as i32 * lh, w - self.p(28.0), lh), t.ink, l); }
             y = box_.bottom() + self.p(12.0);
             let copied = self.copied.is_some_and(|c| c.0 == 5 && c.1.elapsed().as_secs_f32() < 1.5);
-            let b = self.button(x0, y, true, true, if copied { Some(ic::CHECK) } else { None }, if copied { "Copied" } else { "Copy report" }, Act::Problems(2));
-            self.button(x0 + b + self.p(8.0), y, true, false, None, "Delete all", Act::Problems(3));
+            let b = self.button(x0, y, true, true, if copied { Some(ic::CHECK) } else { None }, if copied { tr("Copied") } else { tr("Copy report") }, Act::Problems(2));
+            self.button(x0 + b + self.p(8.0), y, true, false, None, tr("Delete all"), Act::Problems(3));
             y += self.p(30.0 + 16.0);
         }
         if !pr.here { self.ends(y, main.bottom()); self.problems = Some(pr); return; }
         self.sep(x0, y, w);
         y += self.p(14.0);
         let lw = self.p(220.0);
-        self.cv.text(F::Semi, R::new(x0, y, lw, self.p(30.0)), t.ink, "Keep a list");
-        let b = self.button(x0 + lw + self.p(10.0), y, true, pr.on, None, "Yes", Act::Problems(4));
-        self.button(x0 + lw + self.p(18.0) + b, y, true, !pr.on, None, "No", Act::Problems(5));
+        self.cv.text(F::Semi, R::new(x0, y, lw, self.p(30.0)), t.ink, tr("Keep a list"));
+        let b = self.button(x0 + lw + self.p(10.0), y, true, pr.on, None, tr("Yes"), Act::Problems(4));
+        self.button(x0 + lw + self.p(18.0) + b, y, true, !pr.on, None, tr("No"), Act::Problems(5));
         y += self.p(30.0 + 6.0);
-        y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), "No also deletes the list.", F::Body, t.muted, 1.45) + self.p(10.0);
-        if pr.stuck { y += self.note(x0, y, w, ic::DASH, t.warn, "That didn't work, so nothing has changed. Another program may be using the list. Wait a moment and try again.", F::Body) + self.p(10.0); }
-        if let Some(n) = self.notice.clone() { y += self.note(x0, y, w, ic::DASH, t.warn, &n, F::Body) + self.p(10.0); }
+        y += self.para(x0 + lw + self.p(10.0), y, w - lw - self.p(10.0), tr("No also deletes the list."), F::Body, t.muted, 1.45) + self.p(10.0);
+        if pr.stuck { y += self.note(x0, y, w, ic::DASH, t.warn, tr("That didn't work, so nothing has changed. Another program may be using the list. Wait a moment and try again."), F::Body) + self.p(10.0); }
+        if let Some(n) = self.notice.clone() { y += self.note(x0, y, w, ic::DASH, t.warn, &said(&n), F::Body) + self.p(10.0); }
         self.ends(y, main.bottom());
         self.problems = Some(pr);
     }
@@ -3085,3 +3136,6 @@ mod tests {
 #[cfg(test)]
 #[path = "watch_page_tests.rs"]
 mod watch_page_tests;
+#[cfg(test)]
+#[path = "words_tests.rs"]
+mod words_tests;

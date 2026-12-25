@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! UI Automation sees only a snapshot of the controls actually drawn. No UI pointer
 //! or removal command crosses into COM. Keyboard and mouse use the existing actions.
-use crate::{demo::KINDS, gfx::R, theme::THEMES, ui::{Act, App, FILTERS}};
+use crate::{demo::KINDS, gfx::R, theme::THEMES, ui::{Act, App, FILTERS, PAGES}, words::{fill, key, tr}, words_said::{said, title}};
 use std::{ptr::null_mut, sync::{Arc, Mutex}};
 use windows::{core::{implement, Error, Result, HRESULT, IUnknown}, Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
@@ -17,29 +17,31 @@ static CURRENT: Mutex<Option<Arc<View>>> = Mutex::new(None);
 
 fn name(a: &App, act: Act) -> String {
     let label = || a.labels.iter().rev().find(|v| v.0 == act).map(|v| v.1.clone()).unwrap_or_default();
-    let tick = |b| if b { "checked" } else { "unchecked" };
+    let tick = |b| if b { key("Select {name}, checked") } else { key("Select {name}, unchecked") };
+    // One of several, and whether it's the one chosen.
+    let one = |s: &str, on: bool| if on { fill("{name}, selected", &[("name", &s)]) } else { s.to_string() };
     match act {
-        Act::Min => "Minimize".into(),
-        Act::Max => if a.maximized { "Restore" } else { "Maximize" }.into(),
-        Act::Close => "Close".into(),
-        Act::Find => format!("Find, {}", a.find),
-        Act::Page(p) => format!("{p:?}{}", if p == a.page { ", current page" } else { "" }),
-        Act::Filter(i) => format!("{}{}", FILTERS[i], if a.filter == i { ", selected" } else { "" }),
-        Act::Theme(i) => format!("{} theme{}", THEMES[i].name, if a.theme == i { ", selected" } else { "" }),
+        Act::Min => tr("Minimize").into(),
+        Act::Max => if a.maximized { tr("Restore||the window's size") } else { tr("Maximize") }.into(),
+        Act::Close => tr("Close||the window").into(),
+        Act::Find => fill("Find, {text}", &[("text", &a.find)]),
+        Act::Page(p) => { let s = PAGES.iter().find(|x| x.0 == p).map_or("", |x| tr(x.1)); if p == a.page { fill("{name}, current page", &[("name", &s)]) } else { s.into() } },
+        Act::Filter(i) => one(tr(FILTERS[i]), a.filter == i),
+        Act::Theme(i) => one(&fill("{name} theme", &[("name", &tr(THEMES[i].name))]), a.theme == i),
         Act::Pick(i) => format!("{}, {}", a.progs[i].name, a.progs[i].maker),
-        Act::Tick(i) => format!("Select {}, {}", a.progs[i].name, tick(a.progs[i].ticked)),
-        Act::Item(g,i) => format!("{}, {}", a.groups[g].items[i].name, a.groups[g].items[i].says),
-        Act::ItemTick(g,i) => format!("Select {}, {}", a.groups[g].items[i].name, tick(a.groups[g].items[i].ticked)),
-        Act::Group(g) => format!("{}, {}", KINDS[a.groups[g].kind], if a.groups[g].open { "expanded" } else { "collapsed" }),
-        Act::GroupTick(g) => format!("Select group {}", KINDS[a.groups[g].kind]),
-        Act::Start(i) => format!("{}, {}", a.starts[i].name, if a.starts[i].on { "on" } else { "off" }),
-        Act::HRow(i) => format!("{}, {}", a.history[i].name, a.history[i].what),
-        Act::Undo(i) => format!("{} {}", label(), a.history[i].name),
-        Act::WRow(i) => format!("{}, {}", a.witems[i].name, a.witems[i].says),
+        Act::Tick(i) => fill(tick(a.progs[i].ticked), &[("name", &a.progs[i].name)]),
+        Act::Item(g,i) => format!("{}, {}", a.groups[g].items[i].name, said(&a.groups[g].items[i].says)),
+        Act::ItemTick(g,i) => fill(tick(a.groups[g].items[i].ticked), &[("name", &a.groups[g].items[i].name)]),
+        Act::Group(g) => fill(if a.groups[g].open { key("{name}, expanded") } else { key("{name}, collapsed") }, &[("name", &tr(KINDS[a.groups[g].kind]))]),
+        Act::GroupTick(g) => fill("Select group {name}", &[("name", &tr(KINDS[a.groups[g].kind]))]),
+        Act::Start(i) => fill(if a.starts[i].on { key("{name}, on||a switch") } else { key("{name}, off||a switch") }, &[("name", &a.starts[i].name)]),
+        Act::HRow(i) => format!("{}, {}", title(&a.history[i].name), said(&a.history[i].what)),
+        Act::Undo(i) => format!("{} {}", label(), title(&a.history[i].name)),
+        Act::WRow(i) => format!("{}, {}", a.witems[i].name, said(&a.witems[i].says)),
         Act::ShowRecord(i) => a.records[i].setup_name(),
         Act::Menu(i) => a.menu.as_ref().and_then(|m| m.items.get(i)).map(|v| v.0.clone()).unwrap_or_default(),
-        Act::Side(true) => "Show details".into(),
-        Act::Side(false) => "Back to list".into(),
+        Act::Side(true) => tr("Show details").into(),
+        Act::Side(false) => tr("Back to the list").into(),
         _ => label(),
     }
 }

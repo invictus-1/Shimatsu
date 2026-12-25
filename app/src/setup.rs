@@ -3,7 +3,7 @@
 //! Installing and removing Shimatsu itself. Setup is Shimatsu's own file: called "Shimatsu-Setup.exe" it opens this
 //! window, and installing copies that same file to Program Files. Nothing is packed inside it or unpacked.
 //! The window runs as the person; one administrator's start of the same file does the work and reports each step.
-use crate::{gfx::{blend, F, R}, icons as ic, live, scene::{self, clamp, ease, Glyph, Show, PANE}, theme::THEMES, tray, ui::{Act, App}, wide};
+use crate::{gfx::{blend, F, R}, icons as ic, live, scene::{self, clamp, ease, Glyph, Show, PANE}, theme::THEMES, tray, ui::{Act, App}, wide, words::{fill, key, tr}};
 use shimatsu_core::{names::*, reg, Vault, World};
 use std::{
     cell::RefCell,
@@ -30,9 +30,9 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const ENTRY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Shimatsu";
 /// Beside what belongs to these kinds of files, never in it: nothing about how they open changes.
 const MENUS: [(&str, &str, &str); 3] = [
-    (r"SOFTWARE\Classes\SystemFileAssociations\.exe\shell\Shimatsu", "Install with Shimatsu", "--watch"),
-    (r"SOFTWARE\Classes\SystemFileAssociations\.msi\shell\Shimatsu", "Install with Shimatsu", "--watch"),
-    (r"SOFTWARE\Classes\lnkfile\shell\Shimatsu", "Remove with Shimatsu", "--remove-link"),
+    (r"SOFTWARE\Classes\SystemFileAssociations\.exe\shell\Shimatsu", key("Install with Shimatsu"), "--watch"),
+    (r"SOFTWARE\Classes\SystemFileAssociations\.msi\shell\Shimatsu", key("Install with Shimatsu"), "--watch"),
+    (r"SOFTWARE\Classes\lnkfile\shell\Shimatsu", key("Remove with Shimatsu"), "--remove-link"),
 ];
 /// Step number, from the administrator's start to the window.
 const WM_STEP: u32 = WM_APP + 3;
@@ -251,7 +251,7 @@ fn install(h: HWND, desktop: bool, menus: bool) -> u32 {
         if want { link(&l, &exe); } else { let _ = std::fs::remove_file(l); }
     }
     step(h, 2);
-    for (key, words, ask) in MENUS { if menus { menu(HKEY_LOCAL_MACHINE, key, words, ask, &exe); } else { drop_key(key); } }
+    for (at, words, ask) in MENUS { if menus { menu(HKEY_LOCAL_MACHINE, at, tr(words), ask, &exe); } else { drop_key(at); } }
     refresh();
     step(h, 3);
     if !entry(HKEY_LOCAL_MACHINE, ENTRY, &exe) { return LIST; }
@@ -363,7 +363,7 @@ fn link(at: &Path, exe: &Path) -> bool {
         let (mut l, mut p, mut ok) = (null_mut(), null_mut(), false);
         if CoCreateInstance(&LINK, null_mut(), CLSCTX_INPROC_SERVER, &ISHELLLINK, &mut l) >= 0 {
             let set = |i, s: &str| std::mem::transmute::<*const c_void, Text>(f(l, i))(l, wide(s).as_ptr()) >= 0;
-            ok = set(20, &exe.to_string_lossy()) && set(7, "Removes programs and what they leave behind") && set(9, &exe.parent().map_or("".into(), |d| d.to_string_lossy()));
+            ok = set(20, &exe.to_string_lossy()) && set(7, tr("Removes programs and what they leave behind")) && set(9, &exe.parent().map_or("".into(), |d| d.to_string_lossy()));
             let query: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 = std::mem::transmute(f(l, 0));
             if ok && query(l, &IPERSISTFILE, &mut p) >= 0 {
                 let save: unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32 = std::mem::transmute(f(p, 6));
@@ -469,15 +469,15 @@ fn forget_after(h: HWND, what: fn() -> bool) -> u32 {
 fn explain(code: Option<u32>, mode: Mode) -> &'static str {
     match (code, mode) {
         (Some(DONE), _) => "",
-        (Some(UNSAFE_PATH), _) => "Setup stopped. A folder is linked or could not be checked.",
-        (None, _) => "Nothing changed: Windows didn't get an administrator's OK.",
-        (Some(BUSY), _) => "Nothing changed: Shimatsu, or another setup of it, is in the middle of something. Let it finish, then try again.",
-        (Some(COPY), Mode::Install) => "Nothing changed: Shimatsu couldn't be copied to Program Files.",
-        (Some(BLOCKED), _) => "Nothing changed: the new copy didn't arrive whole in Program Files. An antivirus may have stopped it.",
-        (Some(LIST), _) => "Shimatsu was copied, but Windows didn't add it to Installed apps. Try again.",
-        (Some(_), Mode::Install) => "Setup stopped before it was done. An antivirus may have ended it.",
-        (Some(BOX), Mode::Remove) => "Shimatsu is still here: the box couldn't be emptied. Leave that choice off to remove Shimatsu and keep the box.",
-        (Some(_), Mode::Remove) => "Some of Shimatsu couldn't be removed. Restart the PC and try again.",
+        (Some(UNSAFE_PATH), _) => tr("Setup stopped. A folder is linked or could not be checked."),
+        (None, _) => tr("Nothing changed: Windows didn't get an administrator's OK."),
+        (Some(BUSY), _) => tr("Nothing changed: Shimatsu, or another setup of it, is in the middle of something. Let it finish, then try again."),
+        (Some(COPY), Mode::Install) => tr("Nothing changed: Shimatsu couldn't be copied to Program Files."),
+        (Some(BLOCKED), _) => tr("Nothing changed: the new copy didn't arrive whole in Program Files. An antivirus may have stopped it."),
+        (Some(LIST), _) => tr("Shimatsu was copied, but Windows didn't add it to Installed apps. Try again."),
+        (Some(_), Mode::Install) => tr("Setup stopped before it was done. An antivirus may have ended it."),
+        (Some(BOX), Mode::Remove) => tr("Shimatsu is still here: the box couldn't be emptied. Leave that choice off to remove Shimatsu and keep the box."),
+        (Some(_), Mode::Remove) => tr("Some of Shimatsu couldn't be removed. Restart the PC and try again."),
     }
 }
 /// The problem log's own folder.
@@ -616,8 +616,8 @@ impl Setup {
         self.go(if code == Some(DONE) { Screen::Done } else { Screen::Failed });
         let list = code != Some(DONE) || self.mode != Mode::Remove || forget_problems();
         let person = self.person.take();
-        if code == Some(DONE) && self.mode == Mode::Remove && !person.map_or_else(|| !self.data || forget(), |p| p.wait() == Some(DONE) || !self.data) { self.said = "Shimatsu is gone. Settings, lists or items that could not be cleared remain in %LOCALAPPDATA%\\Shimatsu.".into(); }
-        else if !list { self.said = "Shimatsu is gone, but another program is using its list of problems, so that's still there. You can delete it yourself: %LOCALAPPDATA%\\Shimatsu\\Problems.".into(); }
+        if code == Some(DONE) && self.mode == Mode::Remove && !person.map_or_else(|| !self.data || forget(), |p| p.wait() == Some(DONE) || !self.data) { self.said = fill("Shimatsu is gone. Settings, lists or items that could not be cleared remain in {path}.", &[("path", &"%LOCALAPPDATA%\\Shimatsu")]); }
+        else if !list { self.said = fill("Shimatsu is gone, but another program is using its list of problems, so that's still there. You can delete it yourself: {path}.", &[("path", &"%LOCALAPPDATA%\\Shimatsu\\Problems")]); }
     }
     /// Comes in from the right, the `n`th a little after the one before: how far it still has to go.
     fn slide(&self, n: i32) -> i32 { if !self.motion { return 0; } let t = (self.now - self.from - 0.06 * n as f32) / 0.5; (26.0 * self.a.cv.scale * (1.0 - ease(t))) as i32 }
@@ -640,7 +640,7 @@ impl Setup {
         }
         a.cv.text(F::Semi, R::new(lx, y, w, g), t.ink, label);
         let h = g + a.para(lx, y + g, pw, under, F::Body, t.muted, 1.4);
-        a.labels.push((Act::Setup(act), format!("{label}, {}", if f > 0.5 { "checked" } else { "unchecked" })));
+        a.labels.push((Act::Setup(act), fill(if f > 0.5 { key("{name}, checked||a box to tick") } else { key("{name}, unchecked||a box to tick") }, &[("name", &label)])));
         a.hit(R::new(x, y, w, h), Act::Setup(act));
         h + a.p(13.0)
     }
@@ -711,18 +711,18 @@ impl Setup {
         // Over an older Shimatsu this is an update, and every page says so.
         let update = self.had.as_deref().is_some_and(older);
         let title = match (self.screen, self.mode) {
-            (Screen::Ask, Mode::Install) if update => "Update Shimatsu".into(),
-            (Screen::Ask, Mode::Install) if newer => format!("Shimatsu {} to {VERSION}", self.had.clone().unwrap_or_default()),
-            (Screen::Ask, Mode::Install) if self.had.is_some() => "Install Shimatsu again".into(),
-            (Screen::Ask, Mode::Install) => "Install Shimatsu".into(),
-            (Screen::Ask, Mode::Remove) => "Remove Shimatsu".into(),
-            (Screen::Work, Mode::Install) if update => "Updating Shimatsu".into(),
-            (Screen::Work, Mode::Install) => "Installing Shimatsu".into(),
-            (Screen::Work, Mode::Remove) => "Removing Shimatsu".into(),
-            (Screen::Done, Mode::Install) if update => "Shimatsu is updated".into(),
-            (Screen::Done, Mode::Install) => "Shimatsu is installed".into(),
-            (Screen::Done, Mode::Remove) => "Shimatsu is removed".into(),
-            (Screen::Failed, _) => "That didn't work".into(),
+            (Screen::Ask, Mode::Install) if update => tr("Update Shimatsu").into(),
+            (Screen::Ask, Mode::Install) if newer => fill("Shimatsu {old} to {new}||two versions", &[("old", &self.had.clone().unwrap_or_default()), ("new", &VERSION)]),
+            (Screen::Ask, Mode::Install) if self.had.is_some() => tr("Install Shimatsu again").into(),
+            (Screen::Ask, Mode::Install) => tr("Install Shimatsu").into(),
+            (Screen::Ask, Mode::Remove) => tr("Remove Shimatsu").into(),
+            (Screen::Work, Mode::Install) if update => tr("Updating Shimatsu").into(),
+            (Screen::Work, Mode::Install) => tr("Installing Shimatsu").into(),
+            (Screen::Work, Mode::Remove) => tr("Removing Shimatsu").into(),
+            (Screen::Done, Mode::Install) if update => tr("Shimatsu is updated").into(),
+            (Screen::Done, Mode::Install) => tr("Shimatsu is installed").into(),
+            (Screen::Done, Mode::Remove) => tr("Shimatsu is removed").into(),
+            (Screen::Failed, _) => tr("That didn't work").into(),
         };
         let th = self.a.p(34.0);
         let dx = self.slide(0);
@@ -735,25 +735,25 @@ impl Setup {
         let (say, gap) = (self.slide(1), self.a.p(22.0));
         match (self.screen, self.mode) {
             (Screen::Ask, Mode::Install) if update => {
-                let s = format!("Shimatsu {} is installed. This updates it to {VERSION}. Your settings, the box and your watched lists stay as they are. Windows asks once for an administrator's OK.", self.had.clone().unwrap_or_default());
+                let s = fill("Shimatsu {old} is installed. This updates it to {new}. Your settings, the box and your watched lists stay as they are. Windows asks once for an administrator's OK.", &[("old", &self.had.clone().unwrap_or_default()), ("new", &VERSION)]);
                 y += self.a.para(x + say, y, w, &s, F::Say, t.ink, 1.5) + gap;
                 let (d, m) = (self.slide(2), self.slide(3));
-                y += self.choice(x + d, y, w, 0, "A shortcut on the desktop", "The Start menu always gets one.", DESKTOP);
-                self.choice(x + m, y, w, 1, "Entries in File Explorer's right-click menu", "\u{201c}Install with Shimatsu\u{201d} on setups, \u{201c}Remove with Shimatsu\u{201d} on shortcuts. On Windows 11 they're under \u{201c}Show more options\u{201d}.", MENU);
+                y += self.choice(x + d, y, w, 0, tr("A shortcut on the desktop"), tr("The Start menu always gets one."), DESKTOP);
+                self.choice(x + m, y, w, 1, tr("Entries in File Explorer's right-click menu"), tr("“Install with Shimatsu” on setups, “Remove with Shimatsu” on shortcuts. On Windows 11 they're under “Show more options”."), MENU);
             }
             (Screen::Ask, Mode::Install) => {
-                y += self.a.para(x + say, y, w, "Removes programs and what they leave behind. It goes into Program Files, so Windows asks once for an administrator's OK. Nothing of it runs in the background unless you turn that on.", F::Say, t.ink, 1.5) + gap;
+                y += self.a.para(x + say, y, w, tr("Removes programs and what they leave behind. It goes into Program Files, so Windows asks once for an administrator's OK. Nothing of it runs in the background unless you turn that on."), F::Say, t.ink, 1.5) + gap;
                 let (d, m) = (self.slide(2), self.slide(3));
-                y += self.choice(x + d, y, w, 0, "A shortcut on the desktop", "The Start menu always gets one.", DESKTOP);
-                self.choice(x + m, y, w, 1, "Entries in File Explorer's right-click menu", "\u{201c}Install with Shimatsu\u{201d} on setups, \u{201c}Remove with Shimatsu\u{201d} on shortcuts. On Windows 11 they're under \u{201c}Show more options\u{201d}.", MENU);
+                y += self.choice(x + d, y, w, 0, tr("A shortcut on the desktop"), tr("The Start menu always gets one."), DESKTOP);
+                self.choice(x + m, y, w, 1, tr("Entries in File Explorer's right-click menu"), tr("“Install with Shimatsu” on setups, “Remove with Shimatsu” on shortcuts. On Windows 11 they're under “Show more options”."), MENU);
             }
             (Screen::Ask, Mode::Remove) => {
-                y += self.a.para(x + say, y, w, "The program, its shortcuts and its entries in the right-click menu go. Windows asks for an administrator's OK.", F::Say, t.ink, 1.5) + gap;
+                y += self.a.para(x + say, y, w, tr("The program, its shortcuts and its entries in the right-click menu go. Windows asks for an administrator's OK."), F::Say, t.ink, 1.5) + gap;
                 let d = self.slide(2);
-                self.choice(x + d, y, w, 2, "Also empty the box", "This permanently empties the box, including items others removed on this PC. Settings and watched lists stay. Leave this off to keep Undo available if you install Shimatsu again.", DATA);
+                self.choice(x + d, y, w, 2, tr("Also empty the box"), tr("This permanently empties the box, including items others removed on this PC. Settings and watched lists stay. Leave this off to keep Undo available if you install Shimatsu again."), DATA);
             }
             (Screen::Work, m) => {
-                let steps = if m == Mode::Install { ["Copy the program", "Make the shortcuts", "Add to the right-click menu", "Add to Installed apps"] } else { [if self.data { "Empty the box" } else { "Close Shimatsu" }, "Take away shortcuts and menu entries", "Remove the program", "Take it out of Installed apps"] };
+                let steps = if m == Mode::Install { [tr("Copy the program"), tr("Make the shortcuts"), tr("Add to the right-click menu"), tr("Add to Installed apps")] } else { [if self.data { tr("Empty the box") } else { tr("Close Shimatsu") }, tr("Take away shortcuts and menu entries"), tr("Remove the program"), tr("Take it out of Installed apps")] };
                 y += self.a.p(4.0);
                 let (bh, br) = (self.a.p(6.0), self.a.p(3.0));
                 self.a.cv.round(R::new(x, y, w, bh), br, t.line);
@@ -782,28 +782,28 @@ impl Setup {
                         self.a.cv.round(R::new(cx - n / 2, cy - n / 2, n, n), n / 2, if on { t.accent } else { t.line_strong });
                     }
                     let now_on = f > 0.0 && f < 1.0 || i == 0 && f <= 0.0;
-                    self.a.cv.text(if now_on { F::Semi } else { F::Body }, R::new(x + in32, y, w, g), if f > 0.0 || i == 0 { t.ink } else { t.muted }, s);
+                    self.a.cv.text(if now_on { F::Semi } else { F::Body }, R::new(x + in32, y, w - in32, g), if f > 0.0 || i == 0 { t.ink } else { t.muted }, s);
                     y += self.a.p(34.0);
                 }
             }
-            (Screen::Done, Mode::Install) => { self.a.para(x + say, y, w, "You find it in the Start menu. To remove it later, use Windows' Installed apps or Shimatsu's own list.", F::Say, t.ink, 1.5); }
+            (Screen::Done, Mode::Install) => { self.a.para(x + say, y, w, tr("You find it in the Start menu. To remove it later, use Windows' Installed apps or Shimatsu's own list."), F::Say, t.ink, 1.5); }
             (Screen::Done, Mode::Remove) => {
-                let s = if !self.said.is_empty() { self.said.clone() } else if self.data { "The box is empty. Settings and watched lists are kept. Windows clears away one last file at the next restart.".into() } else { "Your settings and the box are still there, in case you install it again. Windows clears away one last file at the next restart.".into() };
+                let s = if !self.said.is_empty() { self.said.clone() } else if self.data { tr("The box is empty. Settings and watched lists are kept. Windows clears away one last file at the next restart.").into() } else { tr("Your settings and the box are still there, in case you install it again. Windows clears away one last file at the next restart.").into() };
                 self.a.para(x + say, y, w, &s, F::Say, t.ink, 1.5);
             }
             (Screen::Failed, _) => { let s = self.said.clone(); self.a.para(x + say, y, w, &s, F::Say, t.ink, 1.5); }
         }
         let by = full.h - self.a.p(28.0 + 40.0);
-        let go = match (self.mode, self.had.is_some()) { (Mode::Remove, _) => "Remove", (_, true) if update => "Update", (_, true) if newer => "Install", (_, true) => "Install again", _ => "Install" };
+        let go = match (self.mode, self.had.is_some()) { (Mode::Remove, _) => tr("Remove||button, removes Shimatsu itself"), (_, true) if update => tr("Update||button"), (_, true) if newer => tr("Install||button"), (_, true) => tr("Install again"), _ => tr("Install||button") };
         let (plain, main_one) = match (self.screen, self.mode) {
-            (Screen::Ask, _) => (Some("Cancel"), Some((go, Act::Setup(GO)))),
+            (Screen::Ask, _) => (Some(tr("Cancel")), Some((go, Act::Setup(GO)))),
             (Screen::Work, _) => (None, None),
-            (Screen::Done, Mode::Install) => (Some("Close"), Some(("Open Shimatsu", Act::Setup(OPEN)))),
-            (Screen::Done, Mode::Remove) => (None, Some(("Close", Act::Close))),
-            (Screen::Failed, _) => (Some("Close"), Some(("Try again", Act::Setup(GO)))),
+            (Screen::Done, Mode::Install) => (Some(tr("Close||button")), Some((tr("Open Shimatsu"), Act::Setup(OPEN)))),
+            (Screen::Done, Mode::Remove) => (None, Some((tr("Close||button"), Act::Close))),
+            (Screen::Failed, _) => (Some(tr("Close||button")), Some((tr("Try again"), Act::Setup(GO)))),
         };
         let vh = self.a.p(40.0);
-        self.a.cv.text(F::Small, R::new(x, by, w / 2, vh), t.muted, &format!("Version {VERSION}"));
+        self.a.cv.text(F::Small, R::new(x, by, w / 2, vh), t.muted, &fill("Version {version}", &[("version", &VERSION)]));
         if let Some((label, act)) = main_one {
             let left = self.main_button(x + w, by, label, act);
             if let Some(p) = plain { let pw = self.a.button_w(false, false, false, p); let (gx, up) = (self.a.p(12.0), self.a.p(2.0)); self.a.button(left - gx - pw, by + up, false, false, None, p, Act::Close); }
@@ -971,7 +971,7 @@ pub fn run(mode: Mode, quiet: bool, theme: usize, still: Option<()>) -> i32 {
         let (x, y) = ((work.left + work.right - cw) / 2, (work.top + work.bottom - ch) / 2);
         let dark = THEMES[theme].dark as i32;
         SETUP.with(|c| *c.borrow_mut() = Some(s));
-        let h = CreateWindowExW(0, w!("ShimatsuSetup"), w!("Shimatsu Setup"), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, cw, ch, null_mut(), null_mut(), inst, null());
+        let h = CreateWindowExW(0, w!("ShimatsuSetup"), wide(tr("Shimatsu Setup")).as_ptr(), WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, cw, ch, null_mut(), null_mut(), inst, null());
         if h.is_null() { return 1; }
         DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const _ as *const _, 4);
         ChangeWindowMessageFilterEx(h, WM_STEP, MSGFLT_ALLOW, null_mut());
@@ -1137,6 +1137,41 @@ mod tests {
                 assert!(s.screen == Screen::Failed && !s.said.is_empty());
             }
         }
+    }
+    /// In every language: nothing is cut off, nothing stands on the buttons, and the same can be pressed in the same order.
+    #[test]
+    fn every_language_has_room_in_the_setup() {
+        use crate::words::{set, Lang};
+        let codes = [None, Some(COPY), Some(BUSY), Some(BLOCKED), Some(LIST), Some(BOX), Some(UNSAFE_PATH), Some(99)];
+        let mut wrong = vec![];
+        let mut english: Vec<Vec<Act>> = vec![];
+        for l in Lang::ALL.into_iter().chain([Lang::Long]) {
+            set(l);
+            let mut acts = vec![];
+            for (mode, had) in [(Mode::Install, None), (Mode::Install, Some("1.0.0")), (Mode::Install, Some("99.0.0")), (Mode::Install, Some(VERSION)), (Mode::Remove, Some(VERSION))] {
+                for screen in [Screen::Ask, Screen::Work, Screen::Done, Screen::Failed] {
+                    for k in 0..if screen == Screen::Failed { codes.len() } else { 2 } {
+                        let mut s = Setup::new(mode, 1.0, 0);
+                        (s.had, s.motion, s.data) = (had.map(String::from), false, k == 1);
+                        s.go(screen);
+                        if screen == Screen::Failed { s.said = explain(codes[k], mode).into(); }
+                        crate::gfx::drawn();
+                        s.render();
+                        let low = crate::gfx::DRAWN.with(|c| c.borrow().iter().map(|t| t.0.bottom()).filter(|b| *b < s.a.cv.h - 20).collect::<Vec<_>>());
+                        let (cut, on) = crate::gfx::drawn();
+                        if !cut.is_empty() || !on.is_empty() { wrong.push(format!("{l:?} {mode:?} {screen:?} {had:?} {k}: cut {cut:?}, on each other {on:?}")); }
+                        let by = s.a.cv.h - s.a.p(28.0 + 40.0);
+                        // The buttons' own words and the version stand in the middle of their line.
+                        if let Some(x) = low.into_iter().find(|b| *b > by && *b < by + 20) { wrong.push(format!("{l:?} {mode:?} {screen:?} {had:?} {k}: {} px over the buttons", x - by)); }
+                        let b: Vec<R> = s.a.hits.iter().filter(|h| h.0.y >= by - 4).map(|h| h.0).collect();
+                        if b.iter().any(|r| r.x < s.a.p(PANE + 20.0) || r.right() > s.a.cv.w) || b.len() == 2 && b[0].x < b[1].right() && b[1].x < b[0].right() { wrong.push(format!("{l:?} {mode:?} {screen:?}: buttons {:?}", b.iter().map(|r| (r.x, r.w)).collect::<Vec<_>>())); }
+                        acts.push(s.a.hits.iter().map(|h| h.1).collect::<Vec<_>>());
+                    }
+                }
+            }
+            if l == Lang::En { english = acts; } else { assert_eq!(acts, english, "{l:?}"); }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
     #[test]
     fn knows_its_own_entry() {

@@ -3,11 +3,13 @@
 //! Made-up programs, leftovers and history, the same as in the first drawings. Demo mode shows only these.
 //! Nothing here is real, and nothing in demo mode touches the PC.
 
+use crate::words::key;
+
 /// Why a program is marked in the list.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tag { None, Broken, Store, Steam, Shared }
 impl Tag {
-    pub fn words(self) -> &'static str { match self { Tag::None => "", Tag::Broken => "Broken", Tag::Store => "Store", Tag::Steam => "Steam", Tag::Shared => "Others need it" } }
+    pub fn words(self) -> &'static str { match self { Tag::None => "", Tag::Broken => key("Broken||a mark on a program"), Tag::Store => key("Store||a mark on a program: from the Microsoft Store"), Tag::Steam => key("Steam"), Tag::Shared => key("Others need it||a mark on a program: other programs need it") } }
 }
 
 #[derive(Clone, Debug)]
