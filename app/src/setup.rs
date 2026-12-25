@@ -638,7 +638,9 @@ impl Setup {
             a.cv.round(R::new(b.x + (s - m) / 2, b.y + (s - m) / 2, m, m), a.p(4.0), t.accent);
             if f > 0.5 { let i = a.p(14.0 * ((f - 0.5) * 2.0)); if i > 2 { a.cv.icon_w(ic::CHECK, b.x + (s - i) / 2, b.y + (s - i) / 2, i, t.on_accent, 2.6 * 18.0 / 14.0); } }
         }
-        a.cv.text(F::Semi, R::new(lx, y, w, g), t.ink, label);
+        let names = a.cv.wrap(F::Semi, label, pw, 2);
+        for (i, l) in names.iter().enumerate() { a.cv.text(F::Semi, R::new(lx, y + g * i as i32, pw, g), t.ink, l); }
+        let g = g * names.len() as i32;
         let h = g + a.para(lx, y + g, pw, under, F::Body, t.muted, 1.4);
         a.labels.push((Act::Setup(act), fill(if f > 0.5 { key("{name}, checked||a box to tick") } else { key("{name}, unchecked||a box to tick") }, &[("name", &label)])));
         a.hit(R::new(x, y, w, h), Act::Setup(act));
@@ -1059,6 +1061,16 @@ pub fn shots(dir: &Path) {
     println!("setup: {n} pictures, {:.1} ms each", spent / n as f64);
 }
 
+/// The first page of the setup, or the question before it removes Shimatsu, as a picture.
+#[cfg(test)]
+pub fn one_shot(remove: bool, file: &std::path::Path) {
+    let mut s = Setup::new(if remove { Mode::Remove } else { Mode::Install }, 1.0, 0);
+    s.motion = false;
+    s.go(Screen::Ask);
+    s.render();
+    s.a.cv.png(file);
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1150,11 +1162,11 @@ mod tests {
             let mut acts = vec![];
             for (mode, had) in [(Mode::Install, None), (Mode::Install, Some("1.0.0")), (Mode::Install, Some("99.0.0")), (Mode::Install, Some(VERSION)), (Mode::Remove, Some(VERSION))] {
                 for screen in [Screen::Ask, Screen::Work, Screen::Done, Screen::Failed] {
-                    for k in 0..if screen == Screen::Failed { codes.len() } else { 2 } {
+                    for (k, code) in codes.iter().enumerate().take(if screen == Screen::Failed { codes.len() } else { 2 }) {
                         let mut s = Setup::new(mode, 1.0, 0);
                         (s.had, s.motion, s.data) = (had.map(String::from), false, k == 1);
                         s.go(screen);
-                        if screen == Screen::Failed { s.said = explain(codes[k], mode).into(); }
+                        if screen == Screen::Failed { s.said = explain(*code, mode).into(); }
                         crate::gfx::drawn();
                         s.render();
                         let low = crate::gfx::DRAWN.with(|c| c.borrow().iter().map(|t| t.0.bottom()).filter(|b| *b < s.a.cv.h - 20).collect::<Vec<_>>());

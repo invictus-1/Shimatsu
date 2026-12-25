@@ -38,7 +38,7 @@ fn name(a: &App, act: Act) -> String {
         Act::HRow(i) => format!("{}, {}", title(&a.history[i].name), said(&a.history[i].what)),
         Act::Undo(i) => format!("{} {}", label(), title(&a.history[i].name)),
         Act::WRow(i) => format!("{}, {}", a.witems[i].name, said(&a.witems[i].says)),
-        Act::ShowRecord(i) => a.records[i].setup_name(),
+        Act::ShowRecord(i) => crate::words_said::title(&a.records[i].setup_name()),
         Act::Menu(i) => a.menu.as_ref().and_then(|m| m.items.get(i)).map(|v| v.0.clone()).unwrap_or_default(),
         Act::Side(true) => tr("Show details").into(),
         Act::Side(false) => tr("Back to the list").into(),

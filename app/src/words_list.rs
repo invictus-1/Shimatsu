@@ -31,7 +31,7 @@ fn read(path: &Path) -> String {
 }
 
 /// A quoted text at the start of `s`, and how long it is there.
-fn quoted(s: &str) -> Option<(String, usize)> {
+pub(crate) fn quoted(s: &str) -> Option<(String, usize)> {
     let mut signs = s.strip_prefix('"')?.char_indices().peekable();
     let mut out = String::new();
     while let Some((at, c)) = signs.next() {

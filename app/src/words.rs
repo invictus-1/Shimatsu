@@ -385,7 +385,8 @@ pub fn day_of(english: &str) -> Option<(u16, u16, u16)> {
     let mut p = english.split(' ');
     let (d, m, y) = (p.next()?, p.next()?, p.next()?);
     let m = MONTHS[0].iter().position(|x| *x == m)? as u16 + 1;
-    Some((y.parse().ok()?, m, d.parse().ok()?)).filter(|_| p.next().is_none())
+    if p.next().is_some() { return None; }
+    Some((y.parse().ok()?, m, d.parse().ok()?))
 }
 
 /// Bytes, kilobytes and so on, as the language writes them.

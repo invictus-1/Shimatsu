@@ -391,11 +391,14 @@ pub fn place(place: &str) -> String {
     if let Some(k) = place.strip_prefix("Registry, ") { return fill("Registry, {path}", &[("path", &k)]); }
     if let Some(k) = place.strip_prefix("Scheduled task, ") { return fill("Scheduled task, {path}", &[("path", &k)]); }
     if place == "A service" { return tr("A service").into(); }
+    if place == "The app itself, from the Microsoft Store or an app package" { return tr("The app itself, from the Microsoft Store or an app package").into(); }
     place.into()
 }
 /// A line of History: a program's name, or what made way for something older, or one of Shimatsu's own lists.
 pub fn title(name: &str) -> String {
     if let Some(n) = name.strip_prefix(shimatsu_core::vault::MADE_WAY) { return fill("Made way for {name}", &[("name", &n)]); }
+    if name == "The setup" { return tr("The setup").into(); }
+    if name == "Folders no program is called like" { return tr("Folders no program is called like").into(); }
     if let Some(n) = name.strip_suffix(", Shimatsu's list") { return fill("{name}, Shimatsu's list", &[("name", &n)]); }
     name.into()
 }

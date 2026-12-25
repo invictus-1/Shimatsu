@@ -45,7 +45,6 @@ pub struct Prog {
 }
 
 const MB: u64 = 1 << 20;
-const GB: u64 = 1 << 30;
 
 fn p(name: &str, maker: &str, color: u32, bytes: u64, day: (u16, u16, u16), used: &str, watched: bool, tag: Tag, age: u32) -> Prog {
     let rest = bytes / 20;

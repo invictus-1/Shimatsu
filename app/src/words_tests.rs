@@ -142,7 +142,7 @@ fn everything_has_room_in_every_language() {
                 let (cut, on) = drawn();
                 let out: Vec<Act> = a.hits.iter().filter(|x| x.0.w > 0 && x.0.right() > w || x.0.x < 0).map(|x| x.1).collect();
                 let all = cut.into_iter().map(|c| format!("cut: {c}")).chain(on.into_iter().map(|o| format!("on each other: {} / {}", o.0, o.1))).chain(out.into_iter().map(|a| format!("outside: {a:?}")));
-                for s in all { if l == Lang::En { english.insert(s); } else if !english.contains(&s) { wrong.insert(format!("{l:?} {w} {page}: {s}")); } }
+                for s in all { if l == Lang::En && !s.starts_with("outside") { english.insert(s); } else if !english.contains(&s) { wrong.insert(format!("{l:?} {w} {page}: {s}")); } }
             };
             let fresh = || { let mut a = App::new(1.0); a.cv.resize(w, h); a };
             for i in 0..fresh().progs.len() { let mut a = fresh(); a.act(Act::Pick(i)); look(&mut a, "program"); }
@@ -210,4 +210,134 @@ fn everything_has_room_in_every_language() {
         }
     }
     assert!(wrong.is_empty(), "{} places\n{}", wrong.len(), wrong.into_iter().collect::<Vec<_>>().join("\n"));
+}
+
+/// What stands in the library's code and is never shown to anyone in the window: logs, the helper's answers, trials.
+const NOT_SHOWN: &[&str] = &[
+    "Steam App ",
+    "UNINSTALL INFORMATION",
+    "Lantern Tabs",
+    "Sample tabs",
+    "Shimatsu before removal",
+    // Only compared: the whole sentence is known.
+    "Another program lives there",
+    "Chocolatey Software",
+    "Inno Setup:",
+    "Stop after this one",
+    "You said no",
+    // Kept in a list's file, never shown.
+    "Windows' installer wrote it",
+    "My Games",
+    "LOCAL SERVICE",
+    "NETWORK SERVICE",
+    "Shimatsu watch",
+    "SHIMATSU BOX",
+    "Shimatsu box",
+    "Shimatsu box (administrator)",
+    "PROGRAM FILES",
+    "PROGRAM FILES (X86)",
+    "VAL {p} | {} | {:x} | {} bytes {:016x}",
+];
+/// The search, the box, the helper and the worker speak English. Every sentence in their code is known here, or on the
+/// list above: a new one can't be forgotten.
+#[test]
+fn every_sentence_of_the_libraries_is_known() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = vec![];
+    for d in ["core/src", "list/src", "list/src/find", "list/src/watch", "remove/src"] {
+        files.extend(std::fs::read_dir(root.join(d)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "rs") && !p.to_string_lossy().ends_with("_tests.rs") && !["rules.rs", "rules_merge.rs", "rules_nasty.rs", "guard.rs", "photo.rs"].iter().any(|n| p.ends_with(n))));
+    }
+    for f in ["live.rs", "update.rs", "extensions.rs"] { files.push(root.join("app/src").join(f)); }
+    words::set(Lang::De);
+    let (mut unknown, mut known) = (std::collections::BTreeSet::new(), 0);
+    for f in files {
+        let Ok(code) = std::fs::read_to_string(&f) else { continue };
+        let code = code.split("#[cfg(test)]\nmod ").next().unwrap();
+        for line in code.lines() {
+            // `tr`, `fill` and `count` are checked by the list of texts.
+            if line.trim_start().starts_with("//") { continue; }
+            let mut at = 0;
+            while let Some(k) = line[at..].find('"') {
+                let Some((text, n)) = crate::words_list::quoted(&line[at + k..]) else { break };
+                let before = &line[..at + k];
+                at += k + n;
+                let words = text.split(' ').filter(|w| w.len() > 1 && w.chars().all(|c| c.is_alphabetic() || ",.'’:".contains(c))).count();
+                if words < 2 || !text.starts_with(|c: char| c.is_uppercase() || c == '{') || line[at - n..at].contains('\\') || ["tr(", "fill(", "count(", "key(", "counted(", "log(", "println!("].iter().any(|c| before.ends_with(c)) { continue; }
+                // A place may hold a name, a number, a size or a day.
+                let mut parts = vec![];
+                let mut rest = text.as_str();
+                while let Some(a) = rest.find('{') { let Some(b) = rest[a..].find('}') else { break }; parts.push(&rest[..a]); rest = &rest[a + b + 1..]; }
+                parts.push(rest);
+                let samples = ["Kite", "3", "", "4 KB", "3 December 2026", "2 settings files", "This folder in Kite", "3 values", "3 shortcuts", "3 files that look like yours", "3 files", "The drive is full."];
+                let good = (0..samples.len().pow((parts.len() as u32 - 1).min(3))).any(|mut n| {
+                    let mut s = parts[0].to_string();
+                    for p in &parts[1..] { s += samples[n % samples.len()]; n /= samples.len(); s += p; }
+                    // Some are put together from parts, and get their full stop then.
+                    [crate::words_said::said(&s), crate::words_said::said(&format!("{s}.")).trim_end_matches('.').to_string(), crate::words_said::title(&s), crate::words_said::place(&s)].iter().any(|x| *x != s) || crate::words_said::KINDS.contains(&s.as_str())
+                });
+                if good { known += 1; } else if !NOT_SHOWN.contains(&text.as_str()) { unknown.insert(format!("{}: {text}", f.file_name().unwrap().to_string_lossy())); }
+            }
+        }
+    }
+    // The one that has too many places to try.
+    unknown.remove("mod.rs: {}{made}. It holds {holds}{}{mine}");
+    for s in ["This folder in Kite was made on 3 December 2026. It holds 2 settings files, 1 log and 4 other files (3.2 MB).", "This folder. It holds nothing.", "This folder was made on 3 December 2026. It holds 1 program file (4 KB), and nothing that looks like yours."] {
+        let g = crate::words_said::said(s);
+        assert!(!["folder", "made", "holds", "file", "nothing", "December"].iter().any(|w| g.contains(w)), "{g}");
+    }
+    assert!(unknown.is_empty() && known > 100, "{known} known, {} unknown:\n{}", unknown.len(), unknown.into_iter().collect::<Vec<_>>().join("\n"));
+}
+
+/// The one question before something goes that Undo can't fully bring back: all of it is there to read, in every
+/// language, in the smallest window too, and with a long name.
+#[test]
+fn the_question_without_undo_can_be_read_whole() {
+    for l in ALL {
+        words::set(l);
+        for (scale, w, h) in [(1.0, 1040, 600), (1.0, 1320, 812), (1.5, 1560, 900), (3.0, 1920, 1080)] {
+            for name in ["Kite", "Lantern Paint and Drawing Studio 2026"] {
+                let mut a = App::new(scale);
+                a.cv.resize(w, h);
+                a.stage = Some(Stage::Unsaved { name: name.into(), why: "The drive is full.".into(), ask: 0 });
+                a.render();
+                let flat = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+                let there: String = crate::gfx::DRAWN.with(|d| d.borrow().iter().map(|t| flat(&t.1)).collect());
+                let ask = fill("<b>{name}</b>'s settings couldn't be saved", &[("name", &name)]).replace("<b>", "").replace("</b>", "");
+                for s in [ask, said("The drive is full."), tr("Undo couldn't bring its settings back.").to_string(), tr("Uninstall anyway").to_string(), tr("Leave it installed").to_string()] {
+                    assert!(there.contains(&flat(&s)), "{l:?} {w} {scale}: {s}\n{there}");
+                }
+                let (cut, on) = drawn();
+                assert!(on.is_empty() && !cut.iter().any(|c| c.contains(name)) || l == Lang::Long, "{l:?} {w} {scale}: {cut:?} {on:?}");
+                // Enter alone decides nothing here.
+                a.key(0x0D, false);
+                assert!(a.stage.is_some(), "{l:?}");
+            }
+        }
+    }
+}
+
+/// Pictures to look at: `SHIMATSU_PICTURES=<folder> cargo test -- --ignored draw_the_languages`.
+#[test]
+#[ignore]
+fn draw_the_languages() {
+    let Some(to) = std::env::var_os("SHIMATSU_PICTURES").map(std::path::PathBuf::from) else { return };
+    for (l, name, pages) in [(Lang::De, "German", &["question", "history", "settings", "setup"][..]), (Lang::Ru, "Russian", &["question", "programs"]), (Lang::Ja, "Japanese", &["erase", "leftovers", "remove"]), (Lang::Es, "Spanish", &["programs"]), (Lang::Zh, "Chinese", &["history"]), (Lang::Ko, "Korean", &["leftovers"])] {
+        words::set(l);
+        for page in pages {
+            let file = to.join(format!("Shimatsu {name} {page}.png"));
+            if matches!(*page, "setup" | "remove") { crate::setup::one_shot(*page == "remove", &file); continue; }
+            let mut a = App::new(1.0);
+            a.cv.resize(if *page == "question" { 1040 } else { 1320 }, if *page == "question" { 600 } else { 812 });
+            match *page {
+                "question" => a.stage = Some(Stage::Unsaved { name: "Lantern Paint".into(), why: "The drive is full.".into(), ask: 0 }),
+                "history" => a.act(Act::Page(Page::History)),
+                "erase" => { a.act(Act::Page(Page::History)); a.act(Act::EraseAll); }
+                "settings" => a.act(Act::Page(Page::Settings)),
+                "leftovers" => { a.act(Act::Page(Page::Leftovers)); a.act(Act::Item(0, 0)); }
+                _ => {}
+            }
+            a.render();
+            a.cv.png(&file);
+        }
+    }
 }

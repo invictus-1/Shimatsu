@@ -194,6 +194,9 @@ pub struct App {
     pub keyboard: Option<Act>,
     pub labels: Vec<(Act, String)>,
     details: Option<R>,
+    /// How much taller than usual the foot is, for words that need more lines, and how much was asked for while drawing.
+    foot_more: i32,
+    foot_want: i32,
     detail_offset: f32,
     detail_room: f32,
     detail_of: Option<Act>,
@@ -370,7 +373,7 @@ impl App {
             groups: demo::leftovers(), item: (1, 5), cleaned: None, history: demo::history(),
             starts: [("Cobalt Player", "Cobalt Tray", 0x1f6f8b, "Starts when you sign in", true), ("Fern Backup", "Fern Backup Agent", 0x3b7d3f, "Starts when you sign in", true), ("Kite Browser", "Kite Update", 0xc8502b, "Scheduled task, every hour", true), ("Maple Notes", "Quick Note", 0xa8620e, "Starts when you sign in", false), ("Quill PDF", "Quill Quickstart", 0x8c2f39, "Starts when you sign in", true)].into_iter().map(|(program, name, color, how, on)| Start { name: name.into(), program: program.into(), color, how: how.into(), on, locked: false, entry: None }).collect(),
             turned_off: [false; 2], start: 0, room: 0.0, scroll: 0.0, queue: vec![], going: None, removed: 0, stopping: false,
-            hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, keyboard: None, labels: vec![], details: None, detail_offset: 0.0, detail_room: 0.0, detail_of: None, wrapping_details: false, smooth: true, after: vec![],
+            hits: vec![], hover: Act::No, press: None, maximized: false, focused: true, keyboard: None, labels: vec![], details: None, foot_more: 0, foot_want: 0, detail_offset: 0.0, detail_room: 0.0, detail_of: None, wrapping_details: false, smooth: true, after: vec![],
             cards: vec![], cards_scale: 0.0,
             live: None, real: vec![], loading: false, addons: None, addon_status: String::new(), kept: false, update: None, stage: None, done: vec![], round: vec![], stays: vec![], busy: vec![], notice: None, clash: None, wanted: None, left_after: false, watching: None, watched: None, records: vec![], always: crate::tray::State { can: true, ..Default::default() },
             witems: vec![], wsel: None, fresh: vec![], narrow: false, side: false, opening: None, mouse: (-1, -1), hover_at: std::time::Instant::now(), life: None, ready: false, page_at: None, party: None, knobs: vec![], tips: vec![], menu: None, copied: None, problems: None, prefs: Prefs::default(), sys_smooth: true, past: vec![], opened: None, sure: None, legal: None,
@@ -786,7 +789,7 @@ impl App {
                     0 => self.progs.get(self.sel).map(|p| p.folder.clone()),
                     1 => self.groups.get(self.item.0).and_then(|g| g.items.get(self.item.1)).map(|i| location(&i.place)),
                     2 => self.wsel.and_then(|i| self.witems.get(i)).map(|i| location(&i.place)),
-                    4 => self.starts.get(self.start).and_then(|s| s.entry.as_ref()).map(|e| if e.path.is_empty() { e.source() } else { e.path.clone() }),
+                    4 => self.starts.get(self.start).and_then(|s| s.entry.as_ref()).map(|e| if e.place == shimatsu_remove::startup::Place::Store { place_of(&e.source()) } else if e.path.is_empty() { e.source() } else { e.path.clone() }),
                     _ => self.progs.get(self.sel).map(|p| p.name.clone()),
                 };
                 if let Some(s) = s.filter(|s| !s.is_empty()) { self.after.push(After::Copy(s)); self.notice_copied(k); }
@@ -1229,6 +1232,7 @@ impl App {
 
     pub fn render(&mut self) {
         self.draw();
+        if self.foot_want != self.foot_more { self.foot_more = self.foot_want; self.draw(); }
         if self.detail_offset > self.detail_room + 0.5 { self.detail_offset = self.detail_room; self.draw(); }
         // The page got shorter: not below its end.
         if self.scroll > self.room + 0.5 { self.scroll = self.room; self.draw(); }
@@ -1240,6 +1244,7 @@ impl App {
         self.labels.clear();
         self.tips.clear();
         self.detail_room = 0.0;
+        self.foot_want = 0;
         self.details = None;
         self.room = 0.0;
         let t = self.t();
@@ -1247,7 +1252,7 @@ impl App {
         self.cv.fill(full, t.bg);
         self.title_bar();
         self.rail();
-        let (top, rail) = (self.p(TOP), self.p(RAIL));
+        let (top, rail) = (self.p(TOP), self.rail_w());
         let main = R::new(rail, top, full.w - rail, full.h - top);
         // Rounded at the top left only: the other corners are outside the window.
         let r = self.p(9.0);
@@ -1338,7 +1343,7 @@ impl App {
             }
         }
         // The mark, then the find box right after it.
-        let rail = self.p(RAIL);
+        let rail = self.rail_w();
         self.cv.text_c(F::Mark, R::new(0, 0, rail, top), t.accent_ink, "始末");
         let fb = R::new(rail, (top - self.p(34.0)) / 2, self.p(300.0), self.p(34.0));
         let from = fb.right() + self.p(16.0);
@@ -1392,10 +1397,12 @@ impl App {
         }
     }
 
+    /// As wide as its longest word needs.
+    fn rail_w(&self) -> i32 { PAGES.iter().map(|p| self.cv.width(F::RailOn, tr(p.1)) + self.p(16.0)).max().unwrap_or(0).max(self.p(RAIL)) }
     fn rail(&mut self) {
         let t = self.t();
         let (top, pad, gap) = (self.p(TOP), self.p(6.0), self.p(4.0));
-        let w = self.p(RAIL) - pad * 2;
+        let w = self.rail_w() - pad * 2;
         let bottom = self.cv.h - pad;
         // When Windows can't fit our minimum height, share the room with Settings.
         let rows = PAGES.len() as i32;
@@ -1497,9 +1504,10 @@ impl App {
         line * lines.len() as i32
     }
     pub fn sep(&mut self, x: i32, y: i32, w: i32) { let c = self.t().line; self.cv.fill(R::new(x, y, w, self.p(1.0).max(1)), c); }
+    fn foot_h(&self) -> i32 { self.p(FOOT) + self.foot_more }
     fn foot(&mut self, r: R) -> R {
         let t = self.t();
-        let h = self.p(FOOT);
+        let h = self.foot_h();
         let f = R::new(r.x, r.bottom() - h, r.w, h);
         self.cv.fill(f, t.raised);
         self.sep(f.x, f.y, f.w);
@@ -1512,18 +1520,34 @@ impl App {
         let x = f.x + self.p(PAD);
         let w = (right - self.p(16.0) - x).max(0);
         let lh = self.p(20.0);
-        // A long second line goes on below, in smaller letters.
-        let small = self.p(16.0);
-        let more = if self.cv.width(F::Body, second) > w { self.cv.wrap(F::Small, second, w, if first.is_empty() { 3 } else { 2 }) } else { vec![] };
-        let tall = if first.is_empty() { 0 } else { lh } + if second.is_empty() { 0 } else if more.is_empty() { lh } else { small * more.len() as i32 };
+        // A long second line goes on below, in smaller letters. Where that needs more room, the foot grows: a question
+        // before something goes has to be read whole.
+        let small = self.p(17.0);
+        let more = if self.cv.width(F::Body, second) > w { self.cv.wrap(F::Small, second, w, 12) } else { vec![] };
+        // The words of the first line without the signs, and which of the letters are bold.
+        let (mut plain, mut bold) = (String::new(), vec![]);
+        for (i, part) in first.split("<b>").enumerate() {
+            let (b, rest) = if i == 0 { ("", part) } else { part.split_once("</b>").unwrap_or((part, "")) };
+            if !b.is_empty() { bold.push(plain.len()..plain.len() + b.len()); }
+            plain += b;
+            plain += rest;
+        }
+        let heads = if self.cv.width(F::Bold, &plain) > w { self.cv.wrap(F::Bold, &plain, w, 12) } else if plain.is_empty() { vec![] } else { vec![plain.clone()] };
+        let tall = lh * heads.len() as i32 + if second.is_empty() { 0 } else if more.is_empty() { lh } else { small * more.len() as i32 };
+        self.foot_want = self.foot_want.max((tall + self.p(8.0) - self.p(FOOT)).clamp(0, self.cv.h / 3));
         let mut y = f.y + (f.h - tall) / 2;
-        if !first.is_empty() {
-            let mut at = 0;
-            for (i, part) in first.split("<b>").enumerate() {
-                let (bold, plain) = if i == 0 { ("", part) } else { part.split_once("</b>").unwrap_or((part, "")) };
-                at += self.cv.text(F::Bold, R::new(x + at, y, w - at, lh), t.ink, bold);
-                at += self.cv.text(F::Body, R::new(x + at, y, w - at, lh), t.ink, plain);
+        let mut from = 0;
+        for l in &heads {
+            let start = plain[from..].find(l.as_str()).map_or(from, |k| from + k);
+            let (mut at, mut i) = (0, 0);
+            while i < l.len() {
+                let on = bold.iter().find(|b| b.contains(&(start + i)));
+                let end = match on { Some(b) => b.end, None => bold.iter().map(|b| b.start).filter(|b| *b > start + i).min().unwrap_or(usize::MAX) };
+                let end = end.saturating_sub(start).min(l.len());
+                at += self.cv.text(if on.is_some() { F::Bold } else { F::Body }, R::new(x + at, y, w - at, lh), t.ink, l.get(i..end).unwrap_or(""));
+                i = end.max(i + 1);
             }
+            from = (start + l.len()).min(plain.len());
             y += lh;
         }
         if more.is_empty() { self.cv.text(F::Body, R::new(x, y, w, lh), t.muted, second); }
@@ -1555,9 +1579,27 @@ impl App {
         self.letter(x, y, true, color, name);
         let tx = x + self.p(48.0 + 14.0);
         let tw = r.right() - tx - self.p(PAD);
-        self.cv.text(F::Title, R::new(tx, y + self.p(1.0), tw, self.p(26.0)), t.ink, title);
-        self.cv.text(F::Body, R::new(tx, y + self.p(28.0), tw, self.p(20.0)), t.muted, line);
-        r.y + self.p(17.0 + 48.0 + 12.0)
+        // What is too long for one line gets more of them, and the list begins lower.
+        let (th, lh) = (self.p(26.0), self.p(20.0));
+        let mut ty = y + self.p(1.0);
+        for l in self.cv.wrap(F::Title, title, tw, 3) { self.cv.text(F::Title, R::new(tx, ty, tw, th), t.ink, &l); ty += th; }
+        ty += self.p(1.0);
+        for l in self.cv.wrap(F::Body, line, tw, 4) { self.cv.text(F::Body, R::new(tx, ty, tw, lh), t.muted, &l); ty += lh; }
+        (ty + self.p(12.0)).max(r.y + self.p(17.0 + 48.0 + 12.0))
+    }
+    /// Words in a row of a list: in one line, or in two smaller ones where the column is too narrow for them.
+    fn cell(&mut self, f: F, r: R, c: u32, s: &str) {
+        if r.w <= 0 { return; }
+        let lh = self.p(18.0);
+        if self.cv.width(f, s) <= r.w || r.h < lh * 2 { self.cv.text(f, r, c, s); return; }
+        let lines = self.cv.wrap(f, s, r.w, 2);
+        let y = r.y + (r.h - lh * lines.len() as i32) / 2;
+        for (i, l) in lines.iter().enumerate() { self.cv.text(f, R::new(r.x, y + lh * i as i32, r.w, lh), c, l); }
+    }
+    /// A column at least this wide, and wide enough for the longest of these words, up to a point.
+    fn wide(&self, least: f32, f: F, all: &[&str]) -> f32 {
+        let need = all.iter().map(|s| self.cv.width(f, s)).max().unwrap_or(0) as f32 / self.cv.scale + 1.0;
+        need.clamp(least, least * 1.35)
     }
 
     // ---- Programs ----
@@ -1572,29 +1614,36 @@ impl App {
         let total: u64 = self.progs.iter().map(|p| p.bytes).fold(0, u64::saturating_add);
         let all = count("{n} programs, {size}", self.progs.len() as u64, &[("size", &size(total))]);
         let mut fx = list.right() - self.p(PAD);
+        // Beside the title, or below it where the words are too long for that.
+        let pad = self.p(if w < self.p(620.0) { 10.0 } else { 22.0 });
+        let all_w: i32 = (0..FILTERS.len()).map(|i| self.cv.width(if self.filter == i { F::Bold } else { F::Body }, tr(FILTERS[i])) + pad + self.p(4.0)).sum();
+        let below = if tw + self.p(10.0) + all_w > w { fx = (x0 - pad / 2 + all_w).min(fx); self.p(32.0) } else { 0 };
         for i in (0..FILTERS.len()).rev() {
             let on = self.filter == i;
             let f = if on { F::Bold } else { F::Body };
-            let fw = self.cv.width(f, tr(FILTERS[i])) + self.p(if w < self.p(620.0) { 10.0 } else { 22.0 });
+            let fw = self.cv.width(f, tr(FILTERS[i])) + pad;
             fx -= fw;
-            let r = R::new(fx, hy - self.p(2.0), fw, self.p(30.0));
+            let r = R::new(fx, hy - self.p(2.0) + below, fw, self.p(30.0));
             if on { self.cv.round(r, self.p(6.0), t.soft); } else if self.hot(Act::Filter(i)) { self.cv.round(r, self.p(6.0), t.raised); }
             self.cv.text_c(f, r, if on { t.ink } else { t.muted }, tr(FILTERS[i]));
             self.hit(r, Act::Filter(i));
             fx -= self.p(4.0);
         }
         let cx = x0 + tw + self.p(14.0);
+        let fx = if below > 0 { list.right() - self.p(PAD) } else { fx };
         if self.cv.width(F::Body, &all) <= fx - self.p(12.0) - cx { self.cv.text(F::Body, R::new(cx, hy, fx - cx, self.p(26.0)), t.muted, &all); }
         // Column heads.
-        let th = list.y + self.p(17.0 + 26.0 + 12.0);
+        let th = list.y + self.p(17.0 + 26.0 + 12.0) + below;
         // Name, made by, size, installed, last used: the last, the maker and the day go first when there is no room.
+        let day_w = self.wide(92.0, F::Body, &[&words::day_short((2026, 12, 28)), tr("Installed||column: the day")]);
+        let used_w = self.wide(100.0, F::Body, &[&said("11 months ago"), &said("13 days ago"), &said("Yesterday"), tr("Last used||column: when")]);
         let mut keep = [true; 5];
         for drop in [4usize, 1, 3] {
-            let fixed: f32 = [104.0, 78.0, 92.0, 100.0].iter().zip([1usize, 2, 3, 4]).filter(|(_, k)| keep[*k]).map(|(v, _)| v + GAP).sum::<f32>() + 18.0 + 26.0 + GAP * 2.0;
+            let fixed: f32 = [104.0, 78.0, day_w, used_w].iter().zip([1usize, 2, 3, 4]).filter(|(_, k)| keep[*k]).map(|(v, _)| v + GAP).sum::<f32>() + 18.0 + 26.0 + GAP * 2.0;
             if w - self.p(fixed) >= self.p(250.0) { break; }
             keep[drop] = false;
         }
-        let widths: Vec<f32> = [(0, 18.0), (0, 26.0), (0, -1.0), (1, 104.0), (2, 78.0), (3, 92.0), (4, 100.0)].iter().filter(|(k, _)| keep[*k]).map(|(_, v)| *v).collect();
+        let widths: Vec<f32> = [(0, 18.0), (0, 26.0), (0, -1.0), (1, 104.0), (2, 78.0), (3, day_w), (4, used_w)].iter().filter(|(k, _)| keep[*k]).map(|(_, v)| *v).collect();
         let got = self.cols(x0, w, &widths);
         // Every column keeps its place in the list; one that is left out has no width.
         let mut cols = vec![(0, 0); 7];
@@ -1608,7 +1657,7 @@ impl App {
         }
         self.sep(list.x, hr.bottom() - self.p(1.0), list.w);
         // Rows.
-        let foot_h = self.p(FOOT);
+        let foot_h = self.foot_h();
         let body = R::new(list.x, hr.bottom(), list.w, list.bottom() - foot_h - hr.bottom());
         let rh = self.p(43.0);
         let shown = self.shown();
@@ -1652,7 +1701,7 @@ impl App {
                     let left = self.buttons_right(f.right() - self.p(PAD), by, &list);
                     let what = if waiting.is_empty() { String::new() } else { fill("Still running: {names}.", &[("names", &waiting.join(", "))]) };
                     let second = sentences(&[&what, if can_stop { tr("Its window may be waiting for you.") } else { tr("It has administrator rights, so only you can close it.") }]);
-                    self.foot_text(f, left, &(at(&name) + &count("<b>{name}</b>'s uninstaller has run for {n} minutes", mins as u64, &[("name", &name)])), &second);
+                    self.foot_text(f, left, &(at(&name) + &count("<b>{name}</b>'s uninstaller has run for {n} minutes", mins, &[("name", &name)])), &second);
                 }
                 Stage::Unsaved { name, why, .. } => {
                     let left = self.buttons_right(f.right() - self.p(PAD), by, &[(false, None, tr("Uninstall anyway"), Act::Wait), (true, None, tr("Leave it installed"), Act::StopIt)]);
@@ -1755,7 +1804,8 @@ impl App {
         let gap = self.p(14.0);
         // Both buttons beside each other, or one above the other where they're too long for that.
         let first_w = self.button_w(false, true, true, tr("Uninstall||button")) + self.p(9.0);
-        let two = Self::tickable(&p) && !self.busy() && !p.folder.is_empty() && first_w + self.button_w(false, false, false, tr("Open folder")) > w;
+        let more_w = if self.is_live() { 0 } else { self.p(9.0) + self.button_w(false, false, false, tr("More")) };
+        let two = Self::tickable(&p) && !self.busy() && !p.folder.is_empty() && first_w + self.button_w(false, false, false, tr("Open folder")) + more_w > w;
         let by = pane.bottom() - self.p(20.0 + 36.0 + if two { 44.0 } else { 0.0 });
         let above = self.cv.clip(R::new(pane.x, pane.y, pane.w, by - gap - pane.y));
         y -= self.detail_start(Act::Pick(self.sel));
@@ -1952,9 +2002,10 @@ impl App {
     fn group_list(&mut self, list: R, pane: R, y0: i32, n: usize, total: usize, bytes: u64) {
         let t = self.t();
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
-        let gcols = self.cols(x0, w, &[18.0, 12.0, 190.0, -1.0, 72.0, 16.0]);
+        let kinds_w = self.wide(190.0, F::Bold, &KINDS.map(tr));
+        let gcols = self.cols(x0, w, &[18.0, 12.0, kinds_w, -1.0, 72.0, 16.0]);
         let icols = self.cols(x0 + self.p(30.0), w - self.p(30.0), &[18.0, 184.0, -1.0, 72.0, 16.0]);
-        let body = R::new(list.x, y0, list.w, list.bottom() - self.p(FOOT) - y0);
+        let body = R::new(list.x, y0, list.w, list.bottom() - self.foot_h() - y0);
         let old = self.cv.clip(body);
         let mut y = body.y - self.p(self.scroll);
         self.sep(list.x, y, list.w);
@@ -1971,10 +2022,10 @@ impl App {
             self.tick(gcols[0].0, cy - s / 2, if all { 1 } else if some { 2 } else { 0 });
             self.hit(R::new(gcols[0].0 - self.p(8.0), y, s + self.p(16.0), gh), Act::GroupTick(g));
             self.dot(gcols[1].0, cy, grp.kind, 12.0);
-            self.cv.text(F::Bold, R::new(gcols[2].0, y, gcols[2].1, gh), t.ink, tr(KINDS[grp.kind]));
+            self.cell(F::Bold, R::new(gcols[2].0, y, gcols[2].1, gh), t.ink, tr(KINDS[grp.kind]));
             let n_ticked = grp.items.iter().filter(|i| i.ticked).count();
             let words = if grp.kind == 1 || self.is_live() { count("{n} things, {ticked} ticked", grp.items.len() as u64, &[("ticked", &n_ticked)]) } else { grp.words.to_string() };
-            self.cv.text(F::Body, R::new(gcols[3].0, y, gcols[3].1, gh), t.muted, &words);
+            self.cell(F::Body, R::new(gcols[3].0, y, gcols[3].1, gh), t.muted, &words);
             let b: u64 = grp.items.iter().map(|i| i.bytes).fold(0, u64::saturating_add);
             if b > 0 { self.cv.text_r(F::Num, R::new(gcols[4].0, y + self.p(1.0), gcols[4].1, gh), t.ink, &size(b)); }
             let cs = self.p(15.0);
@@ -2024,7 +2075,7 @@ impl App {
         let total: usize = self.groups.iter().map(|g| g.items.len()).sum();
         let (n, bytes) = self.groups.iter().flat_map(|g| &g.items).filter(|i| i.ticked).fold((0, 0), |(n, b), i| (n + 1, b + i.bytes));
         let gone: Vec<&live::Done> = done.iter().filter(|d| matches!(d.outcome, Outcome::Gone | Outcome::Forced)).collect();
-        let (name, color) = match done.first() { Some(d) if done.len() == 1 => (d.program.name.clone(), color_of(&d.program.name)), Some(_) => (count("{n} programs", done.len() as u64, &[]), color_of("several")), None => (tr("Leftovers").into(), t.accent) };
+        let (name, color) = match done.first() { Some(d) if done.len() == 1 => (title_of(&d.program.name), color_of(&d.program.name)), Some(_) => (count("{n} programs", done.len() as u64, &[]), color_of("several")), None => (tr("Leftovers").into(), t.accent) };
         let name = if done.len() > 1 && done.iter().any(|d| matches!(d.outcome, Outcome::Old(_))) { tr("Old leftovers").to_string() } else { name };
         let full = self.cleaned.is_some() || (self.groups.is_empty());
         let (list, pane) = if full { (main, main) } else { self.pane(main) };
@@ -2182,7 +2233,7 @@ impl App {
         let (x0, w) = (list.x + self.p(PAD), list.w - self.p(PAD * 2.0));
         // With automatic watching there can be many lists, so this page scrolls.
         let line = self.notice.as_deref().map(said).or_else(|| self.opening.as_ref().map(|_| tr("Looking at what of it is still there…").into()));
-        let body = if line.is_some() { R::new(list.x, list.y, list.w, list.h - self.p(FOOT)) } else { list };
+        let body = if line.is_some() { R::new(list.x, list.y, list.w, list.h - self.foot_h()) } else { list };
         let old = self.cv.clip(body);
         let (mut y, first) = (list.y + self.p(17.0) - self.p(self.scroll), self.hits.len());
         self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("Watch an installation"));
@@ -2210,7 +2261,8 @@ impl App {
             y += self.p(26.0);
             self.cv.text(F::Bold, R::new(x0, y, w, self.p(22.0)), t.ink, tr("Watched before"));
             y += self.p(30.0);
-            let cols = self.cols(x0, w, &[26.0, 240.0, -1.0, 140.0]);
+            let day_w = self.wide(140.0, F::Body, &[&day_long((2026, 12, 28)), &day_long((2026, 9, 28))]);
+            let cols = self.cols(x0, w, &[26.0, 240.0, -1.0, day_w]);
             let rh = self.p(46.0);
             self.sep(list.x, y, list.w);
             // Only what a line says is copied: a list can hold a hundred thousand things.
@@ -2222,7 +2274,7 @@ impl App {
                 // Told of by a message beside the clock: a mark along its edge.
                 if self.fresh.contains(&self.records[i].file) { self.cv.fill(R::new(list.x, y + self.p(6.0), self.p(4.0), rh - self.p(12.0)), t.accent); }
                 self.hit(r, Act::ShowRecord(i));
-                let name = rec.setup_name();
+                let name = title_of(&rec.setup_name());
                 let s = self.p(26.0);
                 self.letter(cols[0].0, y + (rh - s) / 2, false, color_of(&name), &name);
                 self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &name);
@@ -2230,8 +2282,7 @@ impl App {
                 let how = match rec.auto { Auto::Seen => tr("Shimatsu noticed it by itself."), Auto::Later => tr("Came while Shimatsu wasn't watching."), Auto::No if rec.traced => tr("Windows reported who did what."), Auto::No => tr("Compared before and after.") };
                 let n = self.records[i].certain() as u64;
                 let said = sentences(&[&if rec.joined { count("{n} things noted, with later updates.", n, &[]) } else { count("{n} things noted.", n, &[]) }, how]);
-                let said = self.cv.short(F::Body, &said, cols[2].1);
-                self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &said);
+                self.cell(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &said);
                 let d = shimatsu_list::classic::day(rec.start.saturating_add(11_644_473_600).saturating_mul(10_000_000)).map(day_long).unwrap_or_default();
                 self.cv.text_r(F::Body, R::new(cols[3].0, y, cols[3].1, rh), t.muted, &d);
                 y += rh;
@@ -2288,7 +2339,7 @@ impl App {
     fn result_of(&mut self, main: R, wd: &live::Watched) {
         let t = self.t();
         let (list, pane) = self.pane(main);
-        let name = wd.program.as_ref().map_or_else(|| wd.rec.setup_name(), |p| p.name.clone());
+        let name = wd.program.as_ref().map_or_else(|| title_of(&wd.rec.setup_name()), |p| p.name.clone());
         let auto = wd.rec.auto != shimatsu_list::watch::Auto::No;
         let title = match (wd.program.is_some(), auto) { (true, true) => fill("{name} is installed. This is what Shimatsu noted.", &[("name", &name)]), (true, false) => fill("{name} is installed. This is what its setup did.", &[("name", &name)]), (false, true) => fill("This is what Shimatsu noted about {name}.", &[("name", &name)]), (false, false) => fill("This is what {name} did.||name of a setup", &[("name", &name)]) };
         let line = if wd.rec.auto == shimatsu_list::watch::Auto::Later { tr("It came while Shimatsu wasn't watching. What isn't proven is marked Not sure.") } else if auto { tr("Shimatsu noticed it by itself. What isn't proven is marked Not sure.") } else if wd.rec.traced { tr("Shimatsu remembers it, so uninstalling will be clean.") } else { tr("Shimatsu compared before and after, so some things are only Not sure.") };
@@ -2298,7 +2349,7 @@ impl App {
         if let Some(n) = self.notice.clone() { y0 += self.note(x0, y0, w, ic::DASH, t.warn, &said(&n), F::Body) + self.p(10.0); }
         let cols = self.cols(x0, w, &[12.0, 170.0, 220.0, -1.0, 72.0]);
         let rh = self.p(46.0);
-        let f = R::new(list.x, list.bottom() - self.p(FOOT), list.w, self.p(FOOT));
+        let f = R::new(list.x, list.bottom() - self.foot_h(), list.w, self.foot_h());
         let body = R::new(list.x, y0, list.w, f.y - y0);
         let old = self.cv.clip(body);
         let mut y = y0 - self.p(self.scroll);
@@ -2313,7 +2364,7 @@ impl App {
             if self.wsel == Some(n) { self.cv.fill(r, t.soft); } else if self.hot(Act::WRow(n)) { self.cv.fill(r, t.raised); }
             self.hit(r.and(body), Act::WRow(n));
             self.dot(cols[0].0, cy, k, 12.0);
-            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if fd.group == G::Probably { tr("Not sure") } else { tr(KINDS[fd.kind as usize]) });
+            self.cell(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if fd.group == G::Probably { tr("Not sure") } else { tr(KINDS[fd.kind as usize]) });
             let nm = self.cv.short(F::Body, &it.name, cols[2].1);
             self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.ink, &nm);
             let whole = place_of(&it.place);
@@ -2403,8 +2454,8 @@ impl App {
             if k == 4 { self.cv.fill(r, t.soft); }
             let cy = y + rh / 2;
             self.dot(cols[0].0, cy, k, 12.0);
-            self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if k == 7 { tr("Came along with it") } else { tr(kind) });
-            self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, words);
+            self.cell(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, if k == 7 { tr("Came along with it") } else { tr(kind) });
+            self.cell(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, words);
             if b > 0 { self.cv.text_r(F::Num, R::new(cols[3].0, y + self.p(1.0), cols[3].1, rh), t.ink, &size(b)); }
             y += rh;
             self.sep(list.x, y - self.p(1.0), list.w);
@@ -2423,8 +2474,8 @@ impl App {
         self.dot(x, y + lh / 2, 4, 12.0);
         self.cv.text(F::Bold, R::new(x + self.p(21.0), y, w, lh), t.ink, tr(KINDS[4]));
         y += lh + gap;
-        self.cv.text(F::H2, R::new(x, y, w, self.p(23.0)), t.ink, tr("Two things you may not want"));
-        y += self.p(23.0) + gap;
+        for l in self.cv.wrap(F::H2, tr("Two things you may not want"), w, 3) { self.cv.text(F::H2, R::new(x, y, w, self.p(23.0)), t.ink, &l); y += self.p(23.0); }
+        y += gap;
         for (i, (name, say)) in [("Quill Quickstart", "Starts every time you sign in. Quill PDF still works without it."), ("Quill Update Check", "A scheduled task, every day at 10:00. Without it you look for new versions yourself.")].into_iter().enumerate() {
             self.sep(x, y, w);
             y += gap;
@@ -2467,7 +2518,7 @@ impl App {
         let cols = if w >= self.p(26.0 + 200.0 + 92.0 + left_w + back_w + GAP * 5.0 + 120.0) { self.cols(x0, w, &[26.0, 200.0, -1.0, 92.0, left_w, back_w]) }
             else { let c = self.cols(x0, w, &[26.0, -1.0, 92.0, left_w, back_w]); vec![c[0], c[1], (c[2].0, 0), c[2], c[3], c[4]] };
         // The hint below needs room too. Where the foot has too little, it comes after the last line.
-        let f = R::new(list.x, list.bottom() - self.p(FOOT), list.w, self.p(FOOT));
+        let f = R::new(list.x, list.bottom() - self.foot_h(), list.w, self.foot_h());
         let hint_w = f.w - self.p(PAD * 3.0) - if self.history.is_empty() { 0 } else { self.button_w(false, false, true, tr("Empty the box…")) };
         let hint_below = self.cv.wrap(F::Body, tr(HINT), hint_w, 8).len() > 2;
         let rh = self.p(60.0);
@@ -2489,7 +2540,7 @@ impl App {
             let s = self.p(26.0);
             self.letter(cols[0].0, cy - s / 2, false, h.color, &h.name);
             self.cv.text(F::Bold, R::new(cols[1].0, y, cols[1].1, rh), t.ink, &title_of(&h.name));
-            if cols[2].1 > 0 { self.cv.text(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &said(&h.what)); }
+            if cols[2].1 > 0 { self.cell(F::Body, R::new(cols[2].0, y, cols[2].1, rh), t.muted, &said(&h.what)); }
             self.cv.text_r(F::Num, R::new(cols[3].0, y + self.p(1.0), cols[3].1, rh), t.ink, &size(h.bytes));
             self.cv.text_r(F::Body, R::new(cols[4].0, y, cols[4].1, rh), t.muted, &said(&h.left));
             let swap = h.job.as_ref().is_some_and(|j| self.swaps(j));
@@ -2559,7 +2610,7 @@ impl App {
         self.cv.text(F::Title, R::new(x0, y, w, self.p(26.0)), t.ink, tr("Startup||page"));
         self.cv.text(F::Body, R::new(x0, y + self.p(28.0), w, self.p(20.0)), t.muted, tr("What starts by itself. Turning one off removes nothing, and you can turn it on again."));
         let y0 = main.y + self.p(17.0 + 48.0 + 12.0);
-        let foot_h = if self.is_live() { self.p(FOOT) } else { 0 };
+        let foot_h = if self.is_live() { self.foot_h() } else { 0 };
         let body = R::new(main.x, y0, main.w, main.bottom() - foot_h - y0);
         if self.knobs.len() != self.starts.len() || self.life.is_none() || !self.smooth { self.knobs = self.starts.iter().map(|s| s.on as u8 as f32).collect(); }
         let old = self.cv.clip(body);
@@ -2580,6 +2631,8 @@ impl App {
                 self.letter(cols[0].0, cy - l / 2, false, s.color, if s.program.is_empty() { &s.name } else { &s.program });
                 let (mut cut, how) = (false, said(&s.how));
                 for (c, f, ink, words) in [(1, F::Bold, t.ink, &s.name), (2, F::Body, t.muted, &s.program), (3, F::Body, t.muted, &how)] {
+                    // How it starts is said in whole: in two lines, if one is too short.
+                    if c == 3 && self.cv.width(f, words) <= cols[c].1 * 2 { self.cell(f, R::new(cols[c].0, y, cols[c].1, rh), ink, words); continue; }
                     let said = self.cv.short(f, words, cols[c].1);
                     cut |= said != *words;
                     self.cv.text(f, R::new(cols[c].0, y, cols[c].1, rh), ink, &said);

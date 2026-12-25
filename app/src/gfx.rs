@@ -266,6 +266,8 @@ impl Canvas {
             GetTextExtentPoint32W(self.dc, u.as_ptr(), u.len() as i32, &mut z);
             #[cfg(test)]
             DRAWN.with(|c| c.borrow_mut().push((R::new(if right { r.right() - z.cx } else { r.x }, r.y + (r.h - z.cy) / 2, z.cx, z.cy).and(v), String::from_utf16_lossy(&u))));
+            // Where the line is lower than the letters, the tails of g and p still belong to them.
+            let v = if z.cy > r.h { R::new(r.x, r.y + (r.h - z.cy) / 2, r.w, z.cy).and(self.clip) } else { v };
             if v.w > 0 && v.h > 0 {
                 SetTextColor(self.dc, cref(c));
                 let rc = RECT { left: v.x, top: v.y, right: v.right(), bottom: v.bottom() };
